@@ -2,7 +2,7 @@ name: Verify published TESTING site
 on:
   push:
     branches: [main]
-    paths: ['release.json']
+    paths: ['release.json', 'sound-names.json']
 permissions:
   contents: read
 jobs:
@@ -24,11 +24,13 @@ jobs:
           done
           test "$ready" = 1
           version=$(jq -r .version release.json)
-          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html visitor-stats.js; do
+          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html visitor-stats.js sound-names.json; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"
           done
+      - name: Verify ordered patch and drum metadata
+        run: jq -e '(.patches | length) == 596 and (.kits | length) == 81 and .patches[136] == "AMBR FOG"' sound-names.json
       - name: Check the counter display and tracking guards
         run: |
           node --input-type=module <<'JS'

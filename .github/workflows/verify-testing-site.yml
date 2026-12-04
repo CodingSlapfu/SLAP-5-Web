@@ -25,7 +25,7 @@ jobs:
           done
           test "$ready" = 1
           version=$(jq -r .version release.json)
-          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs; do
+          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"

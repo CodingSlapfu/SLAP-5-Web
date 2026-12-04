@@ -94,7 +94,7 @@ html.studio-screen, .studio-screen body, .studio-screen main {
 .studio-screen #screen { width: min(100cqw, 100cqh) !important; height: auto; margin: 0; border: 0; border-radius: 0; box-shadow: none; image-rendering: pixelated; }
 </style>
 <script>if (new URLSearchParams(location.search).has("screen")) document.documentElement.classList.add("studio-screen");</script>
-</head>
+<link rel="stylesheet" href="../fonts/slap-block.css"><link rel="stylesheet" href="../identity.css"></head>
 <body>
 <main>
 <header>
@@ -170,7 +170,7 @@ html.studio-screen, .studio-screen body, .studio-screen main {
 "use strict";
 // --- decoder: begin (tests/host/mirror_test.mjs runs this part in Node) ---
 // the mirror's frames (fm1-base device/mirror.c): F0 pack7(00 59 cmd len24 body ~sum8(body)) F7.
-const MR_REQ = 0x50, MR_RECT = 0x51, MR_FILL = 0x52, MR_INPUT = 0x53, MR_REMOTE = 0x54;
+const MR_REQ = 0x50, MR_RECT = 0x51, MR_FILL = 0x52, MR_INPUT = 0x53, MR_REMOTE = 0x54, MR_BIMAP = 0x57;
 function mrPack7(bytes) {
   const out = [];
   let acc = 0, nb = 0;
@@ -227,6 +227,16 @@ function createMirror(on = {}) {
     }
     return p === total;
   }
+  function bitmap(b) {
+    const [x, y, w, h] = b;
+    if (!w || !h || x + w > 240 || y + h > 240 || b.length !== 9 + Math.ceil(w * h / 8)) return false;
+    const first = b[5] << 8 | b[6], second = b[7] << 8 | b[8];
+    let p = 0;
+    for (let row = 0; row < h; row++)
+      for (let col = 0; col < w; col++, p++)
+        screen[(y + row) * 240 + x + col] = b[9 + (p >>> 3)] & 1 << (p & 7) ? second : first;
+    return true;
+  }
   function frame(raw) {
     const m = mrUnpack7(raw);
     if (m.length < 7 || m[0] !== 0 || m[1] !== 0x59) return;          // not the mirror's
@@ -236,12 +246,12 @@ function createMirror(on = {}) {
     if (n + 7 !== m.length || (~sum & 0xFF) !== m[6 + n]) { stats.bad++; return; }
     const cmd = m[2], b = m.slice(6, 6 + n);
     stats.frames++;
-    if (cmd === MR_RECT || cmd === MR_FILL) {
+    if (cmd === MR_RECT || cmd === MR_FILL || cmd === MR_BIMAP) {
       if (seq >= 0 && b[4] !== seq) { stats.gaps++; on.gap?.(); }
       seq = (b[4] + 1) & 255;
     }
-    if (cmd === MR_RECT) {
-      if (!rect(b)) { stats.bad++; on.gap?.(); return; }
+    if (cmd === MR_RECT || cmd === MR_BIMAP) {
+      if (!(cmd === MR_BIMAP ? bitmap(b) : rect(b))) { stats.bad++; on.gap?.(); return; }
       stats.rects++;
       on.rect?.(b[0], b[1], b[2], b[3]);
     } else if (cmd === MR_FILL && n >= 7) {
@@ -538,6 +548,7 @@ let pending = false, painted = 0, firstReceive = 0, maxQueueMs = 0;
 let left = 240, top = 240, right = 0, bottom = 0;
 const shown = new Uint16Array(240 * 240);
 const R5 = Array.from({ length: 32 }, (_, i) => Math.round(i * 255 / 31)), G6 = Array.from({ length: 64 }, (_, i) => Math.round(i * 255 / 63));
+let bitmapMirror = false;
 const mirror = createMirror({
   rect(x, y, w, h) {
     const d = img.data, s = mirror.screen;
@@ -561,7 +572,10 @@ const mirror = createMirror({
   },
   input: showInput,
   hello(h) {
+    const upgrade = h.on && h.version >= 4 && !bitmapMirror;
+    bitmapMirror = h.on && h.version >= 4;
     heardHello = true;
+    if (upgrade) send(3);
     if (!h.on) say(inStudio ? "Enable Live Mirror in FM-1 Settings → SLAP STUDIO." : `${NAME} stopped mirroring.`, "wait");
     controlBtn.disabled = !h.on || h.version < 2;
     controlBtn.title = h.version < 2 ? `This ${NAME} mirrors the screen but takes no input. Update it to use Control.` : controlTitle;
@@ -616,7 +630,7 @@ function askRefresh() {
   if (t - lastAsk < 1000) return;
   lastAsk = t;
   mirror.resync();
-  send(2);
+  send(bitmapMirror ? 3 : 2);
 }
 function fill(sel, ports, pick) {
   sel.replaceChildren(new Option(ports.length ? "Choose its port" : "No ports", ""), ...ports.map((p) => new Option(p.name, p.id)));
@@ -655,7 +669,7 @@ function attach() {
   outPort = o;
   if (!inPort || !outPort) { say(`Waiting for ${NAME}. Plug the FM-1 in, or pick its ports.`, "wait"); return; }
   try { localStorage.setItem(`${SLUG}-mirror-ports`, JSON.stringify({ in: inPort.name, out: outPort.name })); } catch {}
-  if (fresh) { heardHello = false; lastHeard = performance.now(); mirror.resync(); send(2); say(`Asking ${outPort.name}...`, "wait"); }
+  if (fresh) { heardHello = false; lastHeard = performance.now(); mirror.resync(); bitmapMirror = false; send(2); say(`Asking ${outPort.name}...`, "wait"); }
 }
 inSel.addEventListener("change", () => {           // an input picked: its output with it (fm1ports.js outputFor)
   const i = access.inputs.get(inSel.value), o = i && outputFor(access, i);
@@ -828,7 +842,7 @@ let lastBytes = 0, lastPainted = 0;
 setInterval(() => {
   if (!outPort) return;
   const quiet = performance.now() - lastHeard;
-  if (quiet > 4000) { heardHello = false; mirror.resync(); send(2); say(`No answer. Is ${NAME} running? Asking again...`, "wait"); }
+  if (quiet > 4000) { heardHello = false; mirror.resync(); bitmapMirror = false; send(2); say(`No answer. Is ${NAME} running? Asking again...`, "wait"); }
   else { send(1); if (heardHello) say(`Mirroring ${(inPort || studioPort)?.name || NAME}.`, "on"); }
 }, 2000);
 setInterval(() => {

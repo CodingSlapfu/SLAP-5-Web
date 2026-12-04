@@ -6,8 +6,9 @@
   <title>SLAP STUDIO</title>
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="fonts/slap-block.css">
+  <link rel="stylesheet" href="identity.css">
 </head>
-<body>
+<body class="slap-studio">
   <header>
     <a class="brand" href="studio.html">SLAP<span> STUDIO</span></a>
     <output id="connection-state" aria-live="polite">FM-1 disconnected</output>
@@ -26,14 +27,9 @@
     </nav>
     <div id="studio-workspace" hidden>
     <div id="studio-performance">
-    <details class="copy editor" aria-labelledby="mirror-title" open>
-      <summary id="mirror-title">Live FM-1 screen</summary>
-      <button id="studio-mirror-toggle" type="button">Open live mirror</button>
-      <a href="mirror/" target="_blank" rel="noopener">Mirror controls</a>
-      <button id="studio-mirror-fullscreen" type="button" disabled>Fullscreen mirror</button>
-      <p id="studio-mirror-status" role="status"></p>
+    <div id="mirror-title" class="studio-screen" aria-label="Live FM-1 screen">
       <div id="studio-mirror-panel"></div>
-    </details>
+    </div>
     <section id="song-mode" class="editor song" aria-labelledby="song-title">
       <div class="editor-head">
         <h2 id="song-title">Song Mode</h2>
@@ -41,6 +37,7 @@
       </div>
       <div class="settings">
         <button id="song-play" disabled>Play song</button>
+        <button id="song-preview" type="button" disabled>Preview offline</button>
         <button id="auto-song" type="button" disabled>Auto Song</button>
         <button id="auto-song-undo" type="button" disabled>Undo Auto Song</button>
         <label>Loop<select id="song-loop"><option value="off">Off</option><option value="song">Song</option><option value="scene">Scene</option></select></label>
@@ -49,15 +46,20 @@
         <button id="scene-delete" disabled>Delete</button>
         <button id="scene-earlier" disabled>Move earlier</button>
         <button id="scene-later" disabled>Move later</button>
-        <button id="song-export" disabled>Export song</button>
-        <label class="import">Import song<input id="song-import" type="file" accept=".json,application/json" disabled></label>
+         
       </div>
-      <div id="song-grid" aria-label="Scenes and clips"></div>
+      <div id="song-grid" tabindex="0" aria-label="Scenes and clips"></div>
+      <div class="song-actions">
+        <button id="song-save" type="button">Save</button>
+        <button id="song-export" disabled>Export song</button>
+        <button id="song-add-track" type="button">+ Add track</button>
+      </div>
       <details id="transition-controls">
         <summary>Arrangement tracks</summary>
+        <label class="import">Import song<input id="song-import" type="file" accept=".json,application/json" disabled></label>
         <div class="settings">
           <label>Type <select id="transition-kind">
-            <option value="roll">Drum rolls</option><option value="breakdown">Breakdowns</option><option value="breakout">Breakouts</option>
+            <option value="roll">Drum rolls</option><option value="fill">Fills</option><option value="build">Build ups</option><option value="breakdown">Breakdowns</option><option value="breakout">Breakouts</option><option value="transition">Transitions</option>
           </select></label>
           <button id="transition-add" type="button">Add track</button>
         </div>

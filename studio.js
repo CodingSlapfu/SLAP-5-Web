@@ -2,12 +2,12 @@
 /* Copyright (C) 2026 Ziao */
 import { advancedSynth, decodeNote, drumNotes, encodeNote, eventLanes, fxLimit, fxPanels, legacyDrumKits, legacyFactoryPatches, modernSynth, patternLength, validateProject, withPatternLength, within } from './project.mjs';
 
-import { Updater } from './protocol/fm1ota.js';
+import { Updater, pack7, unpack7 } from './protocol/fm1ota.js';
 import { connectNativeRestore, connectNativeSongEditor, readNativeBackups, refreshNativeRestore } from './native-song-backups.mjs';
 import { createSongReader } from './native-song-reader.mjs';
 
 const $ = id => document.getElementById(id);
-const colors = ['#00b4ff', '#9b30ff', '#ff6400', '#ffdc00', '#00ff2e'];
+const colors = ['#00d8ff', '#b56aff', '#ff922e', '#f4e52e', '#2df078'];
 const ctx2d = $('roll').getContext('2d');
 const piano = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 const drums = ['Kick', 'Snare', 'Closed Hat', 'Rim', 'Clap', 'Crash', 'Sub Kick', 'Alt Snare', 'Open Hat', 'Pedal Hat', 'Low Tom', 'Mid Tom', 'High Tom', 'Ride', 'Shaker', 'Perc FX'];
@@ -30,7 +30,7 @@ let arrangement, songPlaying = false, sceneIndex = 0, clipClipboard, activeScene
 const songControls = ['song-play', 'scene-add', 'scene-copy', 'scene-delete', 'scene-earlier',
   'scene-later', 'automation-set', 'automation-clear', 'song-export', 'song-import', 'scene-name', 'scene-bars', 'scene-repeats', 'clip-copy', 'clip-paste'];
 
-const transitionNames = Object.freeze({ roll: 'Drum rolls', breakdown: 'Breakdowns', breakout: 'Breakouts' });
+const transitionNames = Object.freeze({ roll: 'Drum rolls', fill: 'Fills', build: 'Build ups', breakdown: 'Breakdowns', breakout: 'Breakouts', transition: 'Transitions' });
 let arrangementBeforeAuto;
 const mutedTrackBit = 1 << 24;
 
@@ -39,7 +39,7 @@ function validateSong(value) {
       value.name.length > 80 || !Array.isArray(value.scenes) || !value.scenes.length || value.scenes.length > 16)
     throw new Error('Invalid SLAP-5 song.');
   const transitionTracks = value.transitionTracks ?? [];
-  if (!Array.isArray(transitionTracks) || transitionTracks.length > 3 ||
+  if (!Array.isArray(transitionTracks) || transitionTracks.length > Object.keys(transitionNames).length ||
       new Set(transitionTracks).size !== transitionTracks.length ||
       transitionTracks.some(kind => !Object.hasOwn(transitionNames, kind)))
     throw new Error('Invalid arrangement tracks.');
@@ -104,19 +104,25 @@ function drawSong() {
   $('scene-later').disabled ||= sceneIndex === arrangement.scenes.length - 1;
   $('clip-undo').disabled = songPlaying || !sceneClipHistory.get(scene)?.length;
   $('clip-paste').disabled ||= !clipClipboard || clipClipboard.drum !== (track === 4);
-  $('song-play').textContent = songPlaying ? 'Stop song' : 'Play song';
+  $('song-play').textContent = songPlaying ? 'Stop song' : verifiedOutput() ? 'Play on FM-1' : 'Play song';
+  $('song-preview').disabled = !!(playing || songPlaying || take || generation || nativeImport);
   const locked = !!(playing || songPlaying || take || generation || nativeImport);
   $('auto-song').disabled = locked;
   $('auto-song-undo').disabled = locked || !arrangementBeforeAuto;
   drawTransitions(locked);
   const grid = $('song-grid');
+  const scrollTop = grid.scrollTop, scrollLeft = grid.scrollLeft;
   grid.replaceChildren();
-  const labels = ['Scene', 'Track 1', 'Track 2', 'Track 3', 'Track 4', 'Drums'];
+  const extra = arrangement.transitionTracks ?? [];
+  grid.style.setProperty('--arrangement-tracks', extra.length);
+  const labels = ['Scene', '1', '2', '3', '4', 'DR', ...extra.map(kind => transitionNames[kind])];
+  const muteLabels = ['Scene', 'Track 1', 'Track 2', 'Track 3', 'Track 4', 'Drums'];
   const heading = document.createElement('div');
-  heading.className = 'song-row';
-  heading.append(...labels.map(label => {
+  heading.className = 'song-row song-heading';
+  heading.append(...labels.map((label, index) => {
     const cell = document.createElement('strong');
     cell.textContent = label;
+    if (index > 0 && index <= 5) cell.style.setProperty('--clip-color', colors[index - 1]);
     return cell;
   }));
   grid.append(heading);
@@ -125,6 +131,36 @@ function drawSong() {
     const row = document.createElement('div');
     row.className = 'song-row';
     labels.forEach((_, column) => {
+      if (column > 5) {
+        const kind = extra[column - 6];
+        const state = item.transitionClips?.[kind];
+        const cell = document.createElement('div');
+        cell.className = `song-cell song-extra${state === 2 ? ' muted' : ''}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'song-clip';
+        button.style.setProperty('--clip-color', '#ff922e');
+        button.textContent = state === 2 ? 'MUTE' : state === 1 ? transitionNames[kind] : '+ Clip';
+        button.setAttribute('aria-label', `${transitionNames[kind]} clip in scene ${i + 1}`);
+        button.setAttribute('aria-pressed', String(state === 1));
+        button.disabled = !!(playing || songPlaying || take || generation || nativeImport);
+        button.onclick = () => {
+          item.transitionClips ??= {};
+          item.transitionClips[kind] = state === 1 ? 2 : 1;
+          saveSong();
+          drawSong();
+        };
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = '×';
+        remove.className = 'song-cell-mute';
+        remove.setAttribute('aria-label', `Remove ${transitionNames[kind]} clip in scene ${i + 1}`);
+        remove.disabled = button.disabled || !state;
+        remove.onclick = () => { delete item.transitionClips[kind]; saveSong(); drawSong(); };
+        cell.append(button, remove);
+        row.append(cell);
+        return;
+      }
       const button = document.createElement('button');
       const trackIndex = column - 1;
       button.type = 'button';
@@ -181,7 +217,7 @@ function drawSong() {
       button.addEventListener('click', () => {
         if (songPlaying) {
           if (column) track = trackIndex;
-          if (activeScene !== i) send('song-queue', { scene: i });
+          if (!nativeSong && activeScene !== i) send('song-queue', { scene: i });
           draw();
           return;
         }
@@ -202,8 +238,8 @@ function drawSong() {
       mute.className = 'song-cell-mute';
       const part = item.project.tracks[trackIndex];
       const muted = !!(part.mix & (1 << 24));
-      mute.textContent = muted ? 'Unmute' : 'Mute';
-      mute.setAttribute('aria-label', `${labels[column]} mute in scene ${i + 1}`);
+      mute.textContent = muted ? 'MUTE' : 'Mute';
+      mute.setAttribute('aria-label', `${muteLabels[column]} mute in scene ${i + 1}`);
       mute.setAttribute('aria-pressed', String(muted));
       mute.disabled = playing || songPlaying || !!(take || generation || nativeImport);
       cell.classList.toggle('muted', muted);
@@ -226,6 +262,8 @@ function drawSong() {
     grid.append(row);
     bar += item.bars * item.repeats;
   });
+  grid.scrollTop = scrollTop;
+  grid.scrollLeft = scrollLeft;
 }
 
 function activateScene() {
@@ -358,14 +396,16 @@ function renderArrangementScene(scene, kinds) {
       eventLanes(part).some(events => events.some(word => word && decodeNote(word)?.pitch < 48)));
     if (bass) bass.mix |= mutedTrackBit;
   }
-  if (!active('breakdown') && (active('roll') || active('breakout')) &&
+  if (!active('breakdown') && (active('roll') || active('fill') || active('build') || active('transition') || active('breakout')) &&
       !(project.tracks[4].mix & mutedTrackBit)) {
     const part = project.tracks[4];
     const rows = eventLanes(part);
-    if (active('roll') && drums.snare && drums.length >= 8) {
+    if ((active('roll') || active('fill') || active('build')) && drums.snare && drums.length >= 8) {
       const { note, row } = drums.snare;
       // The fill replaces only this snare lane in the closing beat of its loop.
-      for (let step = drums.length - 4; step < drums.length; step++) {
+      const span = active('build') ? 8 : active('fill') ? 3 : 4;
+      for (let step = drums.length - span; step < drums.length; step++) {
+        if (active('build') && step < drums.length - 4 && step % 2) continue;
         const velocity = Math.max(1, Math.min(127, note.velocity - (drums.length - step - 1) * 8));
         rows[row][step] = encodeNote(note.pitch, velocity, Math.min(note.gate, 96), 100);
         part.offsets[row][step] = 0;
@@ -373,9 +413,10 @@ function renderArrangementScene(scene, kinds) {
         part.durations[row][step] = 0;
       }
     }
-    if (active('breakout') && drums.crash) {
-      const { note, row } = drums.crash;
-      if (!rows[row][0]) rows[row][0] = encodeNote(note.pitch, note.velocity, note.gate, 100);
+    if ((active('breakout') || active('transition')) && (drums.crash || drums.kick)) {
+      const { note, row } = drums.crash || drums.kick;
+      const step = active('transition') ? drums.length - 1 : 0;
+      if (!rows[row][step]) rows[row][step] = encodeNote(note.pitch, note.velocity, note.gate, 100);
     }
   }
   return { ...scene, project };
@@ -415,6 +456,11 @@ function drawTransitions(locked) {
   }));
 }
 
+$('song-save').onclick = () => { if (arrangement) saveSong(); };
+$('song-add-track').onclick = () => {
+  $('transition-controls').open = true;
+  $('transition-kind').focus();
+};
 $('transition-kind').onchange = () => drawSong();
 $('transition-add').onclick = () => {
   if (!arrangement || playing || songPlaying || take || generation || nativeImport) return;
@@ -432,15 +478,16 @@ $('auto-song').onclick = () => {
   const busyDrums = drums.hits.length >= drums.length;
   const roll = !!drums.snare && drums.length >= 8;
   const breakdown = !!drums.kick;
-  const breakout = !!drums.crash;
+  const breakout = !!(drums.crash || drums.kick);
   const sections = [
     ['Intro', 1, breakdown ? 'breakdown' : null],
     ['Groove', busyDrums ? 2 : 3, null],
-    ['Build', 1, roll ? 'roll' : null],
+    ['Build', 1, roll ? 'build' : null],
     ['Breakdown', busyDrums ? 2 : 1, breakdown ? 'breakdown' : null],
     ['Breakout', 2, breakout ? 'breakout' : null],
     ['Return', 2, roll ? 'roll' : null],
-    ['Outro', 1, breakdown ? 'breakdown' : null],
+    ['Fill', 1, roll ? 'fill' : null],
+    ['Outro', 1, breakout ? 'transition' : breakdown ? 'breakdown' : null],
   ].filter((section, index) => drums.hits.length || index !== 3);
   arrangementBeforeAuto = { song: structuredClone(arrangement), index: sceneIndex };
   const tracks = [...new Set(sections.map(([, , kind]) => kind).filter(Boolean))];
@@ -458,12 +505,132 @@ $('auto-song-undo').onclick = () => {
   activateScene();
 };
 
-$('song-play').onclick = () => {
-  if (songPlaying) { send('song-stop'); return; }
-  if (playing || take || generation) return;
+let nativeSong, nativeReply, nativeRequestId = 0;
+
+function receiveNativeSong(data) {
+  if (!nativeReply || data.at(-1) !== 0xf7 || data.length > 24) return;
+  const msg = unpack7(data.slice(1, -1));
+  if (msg.length !== 14 || msg[0] !== 0 || msg[1] !== 0x59 || msg[2] !== 0x58 ||
+      msg[3] !== 7 || msg[4] || msg[5]) return;
+  const body = msg.slice(6, -1);
+  if ((~body.reduce((sum, v) => sum + v, 0) & 255) !== msg.at(-1)) return;
+  if (body[0] === nativeReply.id && body[1] === nativeReply.op && body[2] === nativeReply.token)
+    nativeReply.finish(body);
+}
+
+function nativeSongRequest(session, op, args = []) {
+  if (nativeReply || verifiedOutput() !== session.output)
+    return Promise.reject(new Error('FM-1 connection changed.'));
+  const id = ++nativeRequestId & 255;
+  const body = [id, op, session.token, ...args];
+  const check = ~body.reduce((sum, v) => sum + v, 0) & 255;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(null), 450);
+    function finish(reply) {
+      clearTimeout(timer);
+      nativeReply = null;
+      if (!reply) reject(new Error('FM-1 did not acknowledge native Song Mode.'));
+      else if (reply[3]) reject(new Error('FM-1 refused the playback request. Stop transport and select internal clock.'));
+      else resolve({ state: reply[4], read: reply[5] | reply[6] << 8 });
+    }
+    nativeReply = { id, op, token: session.token, finish };
+    try {
+      session.output.send([0xf0, ...pack7([0, 0x59, 0x58, body.length & 255, body.length >>> 8, 0, ...body, check]), 0xf7]);
+    } catch { finish(null); }
+  });
+}
+
+function nativeStep(session, absolute) {
+  const position = session.loop ? absolute % session.total : absolute;
+  const scene = session.scenes.find(item => position < item.end);
+  const local = position - scene.start;
+  const step = local % (scene.bars * 16);
+  const words = [];
+  let flags = !session.loop && position + 1 === session.total ? 128 : 0;
+  scene.project.tracks.forEach((part, track) => {
+    if (part.mix & mutedTrackBit) flags |= 1 << track;
+    const index = step % patternLength(part.mix);
+    eventLanes(part).forEach((lane, row) => {
+      const note = decodeNote(lane[index]);
+      if (!note.velocity || !note.probability) return;
+      const ticks = part.durations[row][index];
+      words.push(track, note.pitch, note.velocity, note.gate, Math.min(100, note.probability),
+        part.offsets[row][index] | part.modes[row][index] << 4, ticks & 255, ticks >>> 8);
+    });
+  });
+  return [absolute & 255, absolute >>> 8 & 255, flags, words.length / 8, ...words];
+}
+
+async function serveNativeSong(session) {
+  let cursor = 0;
+  try {
+    await nativeSongRequest(session, 0);
+    const project = session.scenes[0].project;
+    await nativeSongRequest(session, 1, [project.bpm, project.swing]);
+    let progress = { state: 1, read: 0 };
+    while (!session.stop && progress.state <= 2) {
+      const consumed = progress.read;
+      while (!session.stop && cursor - consumed < 8 && (session.loop || cursor < session.total)) {
+        // Keep the 16-bit firmware sequence space unambiguous.
+        if (cursor >= 65520) throw new Error('Native session reached its step limit. Restart playback.');
+        await nativeSongRequest(session, 2, nativeStep(session, cursor++));
+      }
+      if (session.stop) break;
+      if (progress.state === 1) progress = await nativeSongRequest(session, 3);
+      else {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        progress = await nativeSongRequest(session, 0);
+      }
+      const position = session.loop ? Math.max(0, progress.read - 1) % session.total : Math.max(0, progress.read - 1);
+      const entry = session.scenes.find(item => position >= item.start && position < item.end);
+      if (entry && activeScene !== entry.index) {
+        activeScene = entry.index;
+        $('song-position').textContent = `FM-1 playing scene ${entry.index + 1}`;
+        drawSong();
+      }
+    }
+    if (progress.state === 4) throw new Error('Native queue underrun. Playback stopped on the FM-1.');
+    $('song-position').textContent = 'FM-1 arrangement stopped';
+  } catch (error) {
+    $('song-position').textContent = error.message;
+  } finally {
+    try { await nativeSongRequest(session, 4); } catch {}
+    nativeSong = null;
+    songPlaying = false;
+    activeScene = -1;
+    draw();
+  }
+}
+
+function playBrowserSong() {
+  if (playing || songPlaying || take || generation || !arrangement) return;
   songPlaying = true;
   send('song-start', { song: { scenes: arrangement.scenes.map(scene => renderArrangementScene(scene, arrangement.transitionTracks ?? [])), index: sceneIndex, loop: $('song-loop').value } });
   draw();
+}
+$('song-preview').onclick = playBrowserSong;
+$('song-play').onclick = () => {
+  if (nativeSong) { nativeSong.stop = true; return; }
+  if (songPlaying) { send('song-stop'); return; }
+  if (playing || take || generation || !arrangement) return;
+  const output = verifiedOutput();
+  if (!output) { playBrowserSong(); return; }
+  const mode = $('song-loop').value;
+  const ordered = mode === 'scene' ? [arrangement.scenes[sceneIndex]] :
+    mode === 'song' ? [...arrangement.scenes.slice(sceneIndex), ...arrangement.scenes.slice(0, sceneIndex)] :
+    arrangement.scenes.slice(sceneIndex);
+  let total = 0;
+  const scenes = ordered.map(scene => {
+    const start = total;
+    total += scene.bars * scene.repeats * 16;
+    return { ...renderArrangementScene(scene, arrangement.transitionTracks ?? []), start, end: total,
+      index: arrangement.scenes.indexOf(scene) };
+  });
+  nativeSong = { output, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off' };
+  songPlaying = true;
+  $('song-position').textContent = 'Buffering native events · uses the FM-1’s current sounds and live effects';
+  draw();
+  void serveNativeSong(nativeSong);
 };
 $('song-export').onclick = () => {
   const file = URL.createObjectURL(new Blob([JSON.stringify(arrangement)], { type: 'application/json' }));
@@ -1015,8 +1182,9 @@ function updateMidiProbe() {
     verifiedFm1 = null;
     filterRead?.finish(false);
     songReader.cancel();
-    mirrorSession?.close();
+    closeStudioMirror();
   }
+  if (verifiedFm1 && !probingFm1) openStudioMirror();
   $('connection-state').textContent = verifiedFm1 ? 'FM-1 connected · USB' : 'FM-1 disconnected';
   refreshNativeRestore();
   $('native-zip-device').disabled = probingFm1 || !verifiedFm1 || readingSongs;
@@ -1047,7 +1215,10 @@ function attachMidiInputs() {
   for (const input of midiAccess.inputs.values()) {
     input.onmidimessage = selectedInput && input.id !== selectedInput ? null : ({ data }) => {
       const [status, pitch, velocity] = data;
-      if (status === 0xf0 && verifiedFm1?.input === input) songReader.receive(data);
+      if (status === 0xf0 && verifiedFm1?.input === input) {
+        songReader.receive(data);
+        receiveNativeSong(data);
+      }
       if (status === 0xf0 && mirrorSession?.input === input) mirrorSession.onData(data);
       if (filterRead && input === verifiedFm1?.input && status === filterRead.channel) {
         if (filterRead.command === 109) {
@@ -1138,7 +1309,7 @@ $('connect-fm1').addEventListener('click', async () => {
     document.body.classList.add('studio-connected');
     const advanced = $('studio-advanced');
     advanced.open = false;
-    if (!mirrorFrame) $('studio-mirror-toggle').click();
+    openStudioMirror();
     $('studio-performance').scrollIntoView({ block: 'start' });
   } catch (error) {
     $('connect-status').textContent = error.message;
@@ -1167,40 +1338,19 @@ window.connectStudioMirror = (viewer, onData, onDisconnect) => {
   };
 };
 
-$('studio-mirror-toggle').addEventListener('click', () => {
-  const toggle = $('studio-mirror-toggle');
-  const status = $('studio-mirror-status');
-  if (mirrorFrame) {
-    mirrorSession?.close();
-    mirrorFrame.remove();
-    mirrorFrame = null;
-    document.body.classList.remove('studio-mirror-open');
-    $('studio-mirror-fullscreen').disabled = true;
-    toggle.textContent = 'Open live mirror';
-    status.textContent = 'Mirror closed. Studio stays connected.';
-    return;
-  }
-  if (!verifiedOutput() || probingFm1) {
-    status.textContent = 'Connect and verify the FM-1 in Studio before opening its screen.';
-    return;
-  }
+function openStudioMirror() {
+  if (mirrorFrame || !verifiedOutput() || probingFm1) return;
   mirrorFrame = document.createElement('iframe');
-  mirrorFrame.title = 'Live SLAP MIRROR hardware viewer';
-  mirrorFrame.allow = 'fullscreen';
+  mirrorFrame.title = 'Live FM-1 screen';
   mirrorFrame.src = './mirror/?studio=1&screen=1';
-  document.body.classList.add('studio-mirror-open');
   $('studio-mirror-panel').append(mirrorFrame);
-  $('studio-mirror-fullscreen').disabled = !document.fullscreenEnabled;
-  toggle.textContent = 'Close live mirror';
-  status.textContent = 'Open Mirror controls to operate the remote panel.';
-});
-$('studio-mirror-fullscreen').addEventListener('click', async () => {
-  try {
-    await mirrorFrame?.requestFullscreen();
-  } catch {
-    $('studio-mirror-status').textContent = 'Fullscreen is unavailable in this browser.';
-  }
-});
+}
+
+function closeStudioMirror() {
+  mirrorSession?.close();
+  mirrorFrame?.remove();
+  mirrorFrame = null;
+}
 
 $('midi-input').addEventListener('change', () => {
   attachMidiInputs();

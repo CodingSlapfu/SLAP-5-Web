@@ -1,0 +1,8 @@
+/* Shared SLAP-5 website identity. Local panel layouts stay scoped. */
+@font-face{font-family:"SLAP Looper";src:url("fonts/BarlowSemiCondensed-Bold.ttf") format("truetype");font-weight:700;font-display:swap}
+:root{--slap-cyan:#00d8ff;--slap-purple:#b56aff;--slap-orange:#ff922e;--slap-yellow:#f4e52e;--slap-green:#2df078}
+body,body.product-site{font-family:"SLAP Nexus",sans-serif;color:#f4f7fb;background:#000;font-synthesis:none}
+body :is(button,input,select,textarea,label,output){font-family:"SLAP Nexus",sans-serif}
+body :is(h1,h2,h3,h4,.brand,.primary,.secondary,summary){font-family:"SLAP Looper","SLAP Nexus",sans-serif;font-weight:700}
+body :is(h1,h2,.brand){-webkit-text-stroke:.025em currentColor;paint-order:stroke fill}
+body :focus-visible{outline:2px solid var(--slap-cyan);outline-offset:2px}

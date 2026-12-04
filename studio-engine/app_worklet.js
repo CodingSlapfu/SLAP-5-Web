@@ -60,8 +60,10 @@ globalThis.fm1App = {
       ex.studio_set_metronome(metronome ?? 0);
       ex.studio_set_drum_filters(drumFilters ?? 0);
       ex.studio_set_clock(bpm, swing);
-      tracks.forEach(({ mix, patch, steps, extra, fx, offsets, durations, modes, timbre, fmEnvelopes }, t) => {
+      tracks.forEach(({ mix, patch, steps, extra, fx, offsets, durations, modes, timbre, fmEnvelopes, nativeVoice }, t) => {
         ex.studio_set_track(t, mix, patch);
+        ex.studio_set_native_fields(t, nativeVoice?.patch === patch ? nativeVoice.envelope : 0xffffffff,
+          nativeVoice?.harmony ?? 0, nativeVoice?.lfo ?? 0, nativeVoice?.arp ?? 0, nativeVoice?.expression ?? 0);
         ex.studio_set_timbre(t, timbre ?? 0);
         if (t < 4) for (let slot = 0; slot < 7; slot++)
           ex.studio_set_fm_envelope(t, slot, fmEnvelopes?.[slot] ?? 0);
@@ -139,6 +141,40 @@ globalThis.fm1App = {
     if (m.command === 'meters') {
       this.meter = !!m.enabled;
       this.meterFrame = 0;
+    } else if (m.command === 'export-native-song') {
+      let bytes;
+      if (!this.song && !ex.studio_is_playing() && !ex.studio_record_state()) {
+        this.loadProject(ex, m.project);
+        const size = ex.studio_export_native_song();
+        if (size) bytes = new Uint8Array(mem.buffer, ex.studio_native_song_buffer(), size).slice();
+      }
+      port.postMessage({ type: 'studio-native-export', id: m.id, bytes });
+    } else if (m.command === 'import-native-song') {
+      const bytes = m.bytes;
+      const address = !this.song && bytes instanceof Uint8Array && bytes.length <= 3840
+        ? ex.studio_native_song_buffer() : 0;
+      let result = 0;
+      if (address) {
+        new Uint8Array(mem.buffer, address, bytes.length).set(bytes);
+        result = ex.studio_import_native_song(bytes.length);
+      }
+      if (!result) {
+        port.postMessage({ type: 'studio-native-song', id: m.id, result });
+        return;
+      }
+      this.message({ ex, mem, port: { postMessage: ({ project }) => {
+        project.tracks.forEach((track, t) => {
+          const fields = Array.from({ length: 5 }, (_, field) => ex.studio_native_field(t, field) >>> 0);
+          const [envelope, harmony, lfo, arp, expression] = fields;
+          track.nativeVoice = { patch: track.patch, envelope, harmony, lfo, arp, expression };
+        });
+        project.mixer = {
+          ...(m.mixer ?? { solo: 0, duck: [0, 0, 0, 0], autoLevel: true, autoMix: false }),
+          trackFilter: Array.from({ length: 5 }, (_, t) => ex.studio_native_song_filter(t)),
+          allFilter: ex.studio_native_song_filter(5)
+        };
+        port.postMessage({ type: 'studio-native-song', id: m.id, result, project });
+      } } }, { command: 'read' });
     } else if (m.command === 'read' || m.command === 'read-take') {
       const byte = new Uint8Array(mem.buffer);
       const namesFor = (count, nameAt) => Array.from({ length: count }, (_, i) => {

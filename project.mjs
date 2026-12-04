@@ -30,6 +30,10 @@ const defaultFx = [0, fxWord(0,0,0,22), fxWord(0,0,1,127), fxWord(0,48,68,52), 1
   fxWord(0,48,56,65), fxWord(0,2,52,87), fxWord(0,60,52,94), fxWord(0,54,108,39)];
 
 export function validateProject(project) {
+  const origin = project?.nativeOrigin;
+  if (origin !== undefined && (!within(origin?.slot, 1, 8) ||
+      typeof origin.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(origin.sha256)))
+    throw new Error('Invalid native source slot metadata.');
   if (project?.tracks?.[4]?.patch === 81) throw new Error('DUB ROOM project: import a copy and choose DUBSTEP, or use v0.1.68.');
   if (![1, 2, 3, 4, 5, 6].includes(project?.version) || !within(project.bpm, 40, 240) || !within(project.swing, 0, 70) ||
       !Array.isArray(project.tracks) || project.tracks.length !== 5) throw new Error('Invalid SLAP-5 project header.');
@@ -45,6 +49,18 @@ export function validateProject(project) {
     throw new Error('Invalid drum filters.');
   for (const [i, track] of project.tracks.entries()) {
     const mixMask = (extended ? 0x7ffffff : 0x1ffffff) | (i === 4 ? 0 : modernSynth | advancedSynth);
+    if (track?.nativeVoice !== undefined) {
+      const { patch, envelope, harmony, lfo, arp, expression } = track.nativeVoice ?? {};
+      const valid = [envelope, harmony, lfo, arp, expression].every(value => within(value, 0, 0xffffffff));
+      const octave = arp >>> 16 & 255;
+      if (!valid || !within(patch, 0, i === 4 ? legacyDrumKits + primaryDrumKits - 1 : factoryPatches - 1) ||
+          (envelope & 0x80808080) || (lfo & 0x80808080) || (lfo & 255) > 5 ||
+          (harmony & 255) >= 12 || (harmony >>> 8 & 255) >= 6 || (harmony >>> 16 & 255) >= 4 ||
+          harmony >>> 24 > 101 ||
+          (i !== 4 && ((arp & 255) > 6 || (arp >>> 8 & 255) > 5 || octave < 1 || octave > 4 || arp >>> 24 > 100 ||
+            expression >>> 29 || (expression & 3) === 3 || (expression >>> 2 & 3) === 3)) ||
+          (i === 4 && (arp || expression))) throw new Error('Invalid native instrument settings.');
+    }
     if (track?.timbre !== undefined && (i === 4 || !within(track.timbre, 0, 0xffffffff)))
       throw new Error('Invalid instrument settings.');
     if (track?.fmEnvelopes !== undefined &&

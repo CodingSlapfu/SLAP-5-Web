@@ -3,6 +3,8 @@
 import { advancedSynth, decodeNote, drumNotes, encodeNote, eventLanes, fxLimit, fxPanels, legacyDrumKits, modernSynth, patternLength, validateProject, withPatternLength, within } from './project.mjs';
 
 import { Updater } from './protocol/fm1ota.js';
+import { connectNativeRestore, connectNativeSongEditor, readNativeBackups, refreshNativeRestore } from './native-song-backups.mjs';
+import { createSongReader } from './native-song-reader.mjs';
 
 const $ = id => document.getElementById(id);
 const colors = ['#00b4ff', '#9b30ff', '#ff6400', '#ffdc00', '#00ff2e'];
@@ -241,6 +243,22 @@ $('song-import').onchange = async () => {
 function send(command, fields = {}) {
   worklet.port.postMessage({ type: 'app', command, ...fields });
 }
+
+let nativeImport, nativeImportId = 0;
+function requestNativeSong(command, fields) {
+  if (!project) throw new Error('Enable Studio audio first.');
+  if (playing || songPlaying || take || generation) throw new Error('Stop Studio playback and recording first.');
+  return new Promise((resolve, reject) => {
+    const id = ++nativeImportId;
+    const timer = setTimeout(() => {
+      nativeImport = undefined;
+      reject(new Error('The Studio audio engine did not answer.'));
+    }, 5000);
+    nativeImport = { id, resolve, reject, timer, origin: fields.origin };
+    send(command, { ...fields, id });
+  });
+}
+connectNativeSongEditor((bytes, origin) => requestNativeSong('import-native-song', { bytes, origin, mixer: project?.mixer }));
 
 const projectKey = 'slap-5-project';
 function sync({ filtersOnly = false } = {}) {
@@ -680,6 +698,42 @@ function drawTakeKeys() {
 
 let mirrorFrame, mirrorSession;
 let probingFm1 = false, verifiedFm1, mixerRead;
+let readingSongs = false;
+const songReader = createSongReader(data => {
+  const output = verifiedOutput();
+  if (!output) throw new Error('FM-1 disconnected');
+  output.send(data);
+});
+
+connectNativeRestore({
+  available: () => !!verifiedOutput() && !probingFm1 && !readingSongs,
+  read: slot => songReader.read(slot, slot),
+  write: (slot, bytes, previous) => songReader.restore(slot, bytes, previous),
+  session: () => verifiedOutput() ? verifiedFm1 : null,
+  encodeScene: async () => {
+    const scene = project;
+    const bytes = await requestNativeSong('export-native-song', { project: scene });
+    return { bytes, scene, origin: scene.nativeOrigin };
+  },
+  committed: (song, sha256) => {
+    if (song.scene && song.scene === project) {
+      project = { ...project, nativeOrigin: { slot: song.slot, sha256 } };
+      sync();
+    }
+  }
+});
+
+$('native-zip-device').addEventListener('click', async () => {
+  if (readingSongs || probingFm1 || !verifiedOutput()) return;
+  readingSongs = true;
+  updateMidiProbe();
+  try {
+    await readNativeBackups(() => songReader.read());
+  } finally {
+    readingSongs = false;
+    updateMidiProbe();
+  }
+});
 
 function verifiedOutput() {
   return verifiedFm1 &&
@@ -692,11 +746,14 @@ function verifiedOutput() {
 function updateMidiProbe() {
   if (!verifiedOutput()) {
     verifiedFm1 = null;
+    songReader.cancel();
     mirrorSession?.close();
   }
+  refreshNativeRestore();
+  $('native-zip-device').disabled = probingFm1 || !verifiedFm1 || readingSongs;
   $('midi-mix').disabled = probingFm1 || !verifiedFm1 || !!mixerRead;
   $('midi-read-mix').disabled = probingFm1 || !verifiedFm1?.mixerRead || !!mixerRead;
-  $('midi-probe').disabled = probingFm1 || !midiAccess?.sysexEnabled || !$('midi-input').value || !$('midi-output').value;
+  $('midi-probe').disabled = probingFm1 || readingSongs || !midiAccess?.sysexEnabled || !$('midi-input').value || !$('midi-output').value;
 }
 
 function refreshMidiPorts() {
@@ -719,6 +776,7 @@ function attachMidiInputs() {
   for (const input of midiAccess.inputs.values()) {
     input.onmidimessage = selectedInput && input.id !== selectedInput ? null : ({ data }) => {
       const [status, pitch, velocity] = data;
+      if (status === 0xf0 && verifiedFm1?.input === input) songReader.receive(data);
       if (status === 0xf0 && mirrorSession?.input === input) mirrorSession.onData(data);
       if ((status & 0xf0) === 0xb0 && mixerRead && verifiedOutput()) {
         const track = mixerRead.tracks[(status & 15) - mixerRead.base];
@@ -1084,9 +1142,9 @@ $('start').addEventListener('click', async () => {
   try {
     context = new AudioContext({ sampleRate: 44100 });
     await context.resume();
-    await context.audioWorklet.addModule('./studio-engine/app_worklet.js');
-    await context.audioWorklet.addModule('./studio-engine/worklet.js');
-    const response = await fetch('./studio-engine/app.wasm');
+    await context.audioWorklet.addModule('./emulator/app_worklet.js');
+    await context.audioWorklet.addModule('./emulator/worklet.js');
+    const response = await fetch('./emulator/app.wasm');
     if (!response.ok) throw new Error(`Could not load the emulator (${response.status}).`);
     worklet = new AudioWorkletNode(context, 'fm1', { outputChannelCount: [2] });
     worklet.port.onmessage = ({ data }) => {
@@ -1186,6 +1244,38 @@ $('start').addEventListener('click', async () => {
         });
         else sync();
         $('status').textContent = valid ? 'Drum pattern applied' : 'Drum generation canceled';
+        return;
+      }
+      if (data.type === 'studio-native-export') {
+        if (nativeImport?.id !== data.id) return;
+        const request = nativeImport;
+        nativeImport = undefined;
+        clearTimeout(request.timer);
+        if (data.bytes) request.resolve(data.bytes);
+        else request.reject(new Error('Scene cannot fit a native slot or contains unsupported values.'));
+        return;
+      }
+      if (data.type === 'studio-native-song') {
+        if (nativeImport?.id !== data.id) return;
+        const request = nativeImport;
+        nativeImport = undefined;
+        clearTimeout(request.timer);
+        try {
+          if (!data.result) throw new Error('The firmware decoder rejected the saved song.');
+          const next = validateProject({ ...data.project, nativeOrigin: request.origin });
+          stateBefore.push(project);
+          if (stateBefore.length > 100) stateBefore.shift();
+          stateAfter = [];
+          project = next;
+          step = lane = 0;
+          sync();
+          request.resolve(data.result === 2
+            ? 'Loaded editable copy using DUBSTEP. The native archive still contains DUB ROOM.'
+            : 'Loaded an editable copy into the current scene.');
+        } catch (error) {
+          send('project', { project });
+          request.reject(error);
+        }
         return;
       }
       if (data.type !== 'studio-project') return;

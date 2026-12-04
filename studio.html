@@ -11,7 +11,7 @@
   <header>
     <a class="brand" href="studio.html">SLAP<span> STUDIO</span></a>
     <a href="emulator/">FM-1 Emulator</a>
-  </header><aside class="copy" role="status" style="margin:1rem;padding:1rem;border:1px solid #00d8ff"><strong>STUDIO TESTING PREVIEW</strong> · Final Form engineering checkpoint 17dbcdcb3505. Browser tests passed; physical FM-1 connection and full song synchronization are not qualified. The integrated Mirror requires separately qualified mirror-enabled firmware. The standard v0.1.74 installer is unchanged. Back up projects before testing. <a href="./">SLAP-5 home</a> · <strong>Connect:</strong> Enable audio → Connect FM-1 (USB MIDI) → choose input/output → Verify FM-1. Open live mirror after verification.</aside>
+  </header>
   <main>
     <section aria-label="Transport" class="toolbar">
       <button id="start">Enable audio</button>
@@ -24,6 +24,25 @@
       <button id="export" disabled>Export</button>
       <label class="import">Import<input id="import" type="file" accept=".json,application/json" disabled></label>
     </section>
+    <section class="copy editor" aria-labelledby="native-zip-title">
+      <h2 id="native-zip-title">FM-1 song backups</h2>
+      <p>Open a native song ZIP or read saved slots from a verified FM-1. On the device, stop playback and enable Settings → SLAP STUDIO → SONG BACKUP. To restore, turn off Remote Control and arm the same slot on the FM-1.</p>
+      <div class="settings">
+        <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
+        <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
+        <label>Slots <select id="native-zip-slots" disabled><option value="all">All slots</option></select></label>
+        <button id="native-zip-edit" type="button" disabled>Edit selected slot</button>
+        <button id="native-zip-restore" type="button" disabled>Restore selected slot to FM-1</button>
+        <button id="native-zip-save" type="button" disabled>Download ZIP</button>
+      </div>
+      <div class="settings">
+        <label>Destination slot <select id="native-write-slot"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+        <button id="native-write-scene" type="button" disabled>Write current scene to FM-1</button>
+      </div>
+      <p>Writes the active scene’s native pattern and sound settings. Song Mode arrangements and automation stay in Studio.</p>
+      <p id="native-zip-status" role="status"></p>
+    </section>
+    <script type="module" src="native-song-backups.mjs"></script>
     <section class="copy editor" aria-labelledby="mirror-title">
       <h2 id="mirror-title">Live FM-1 screen</h2>
       <p>Verify a mirror-enabled FM-1 using Studio’s USB connection. The screen and mixer share that connection.</p>
@@ -81,7 +100,7 @@
       <label>Start<select id="take-start"><option value="0">First note</option><option value="1">Count-in</option></select></label>
       <label>Quantize<select id="take-quant"><option value="0">Off</option><option value="1">25% · 1/8</option><option value="2">50% · 1/8</option><option value="3">75% · 1/8</option><option value="4">100% · 1/8</option><option value="5">25% · 1/16</option><option value="6" selected>50% · 1/16</option><option value="7">75% · 1/16</option><option value="8">100% · 1/16</option><option value="9">25% · 1/32</option><option value="10">50% · 1/32</option><option value="11">75% · 1/32</option><option value="12">100% · 1/32</option></select></label>
       <label>Mode<select id="take-mode"><option value="0">Overdub</option><option value="1">Replace</option></select></label>
-      <button id="take" disabled>Record track</button><button id="quick-take" disabled>Quick REC</button><button id="use-midi" disabled>Connect FM-1 (USB MIDI)</button>
+      <button id="take" disabled>Record track</button><button id="quick-take" disabled>Quick REC</button><button id="use-midi" disabled>Enable USB MIDI</button>
       <label>FM-1 input <select id="midi-input" disabled><option value="">All MIDI inputs</option></select></label>
       <label>FM-1 output <select id="midi-output" disabled><option value="">Select output</option></select></label>
       <button id="midi-probe" type="button" disabled>Verify FM-1</button>
@@ -143,6 +162,6 @@
     </section>
     <p id="status" role="status" aria-live="polite"></p>
   </main>
-  <script type="module" src="studio.js?v=17db-preview2"></script>
+  <script type="module" src="studio.js"></script>
 </body>
 </html>

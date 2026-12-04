@@ -538,8 +538,8 @@ const mirror = createMirror({
   input: showInput,
   hello(h) {
     heardHello = true;
-    if (!h.on) say(`${NAME} stopped mirroring.`, "wait");
-    controlBtn.disabled = h.version < 2;
+    if (!h.on) say(inStudio ? "Enable Live Mirror in FM-1 Settings → SLAP STUDIO." : `${NAME} stopped mirroring.`, "wait");
+    controlBtn.disabled = !h.on || h.version < 2;
     controlBtn.title = h.version < 2 ? `This ${NAME} mirrors the screen but takes no input. Update it to use Control.` : controlTitle;
   },
   remote(r) { remoteAnswer(r); },

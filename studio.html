@@ -10,11 +10,23 @@
 <body>
   <header>
     <a class="brand" href="studio.html">SLAP<span> STUDIO</span></a>
+    <output id="connection-state" aria-live="polite">FM-1 disconnected</output>
     <a href="emulator/">FM-1 Emulator</a>
   </header>
   <main>
-    <section aria-label="Transport" class="toolbar">
-      <button id="start">Enable audio</button>
+    <section id="connect" class="editor connect" aria-labelledby="connect-title">
+      <h1 id="connect-title">Connect FM-1</h1>
+      <p>Open your hardware loops or start with the browser engine.</p>
+      <div class="settings"><button id="connect-fm1" type="button">Connect FM-1 via USB</button>
+      <button id="start" type="button">Continue offline</button></div>
+      <p id="connect-status" role="status"></p>
+    </section>
+    <nav class="studio-workspaces" aria-label="Workspaces" hidden>
+      <a href="#my-loops">My Loops</a><a href="#looper">Looper</a><a href="#sound-edit">Sound &amp; Drums</a><a href="#song-mode">Song Mode</a><a href="#studio-output">Save &amp; Export</a>
+    </nav>
+    <div id="studio-workspace" hidden>
+    <section id="studio-output" aria-label="Transport and export" class="toolbar">
+      <span>Playback · Browser FM-1 engine</span>
       <button id="play" disabled>Play</button>
       <label>BPM<input id="bpm" type="number" min="40" max="240" value="112"></label>
       <label>Swing<input id="swing" type="number" min="0" max="70" value="0"></label>
@@ -24,14 +36,15 @@
       <button id="export" disabled>Export</button>
       <label class="import">Import<input id="import" type="file" accept=".json,application/json" disabled></label>
     </section>
-    <section class="copy editor" aria-labelledby="native-zip-title">
-      <h2 id="native-zip-title">FM-1 song backups</h2>
+    <section id="my-loops" class="copy editor" aria-labelledby="native-zip-title">
+      <h2 id="native-zip-title">My Loops</h2>
       <p>Open a native song ZIP or read saved slots from a verified FM-1. On the device, stop playback and enable Settings → SLAP STUDIO → SONG BACKUP. To restore, turn off Remote Control and arm the same slot on the FM-1.</p>
       <div class="settings">
         <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
         <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
         <label>Slots <select id="native-zip-slots" disabled><option value="all">All slots</option></select></label>
         <button id="native-zip-edit" type="button" disabled>Edit selected slot</button>
+        <button id="native-zip-append" type="button" disabled>Add slot as scene</button>
         <button id="native-zip-restore" type="button" disabled>Restore selected slot to FM-1</button>
         <button id="native-zip-save" type="button" disabled>Download ZIP</button>
       </div>
@@ -43,15 +56,15 @@
       <p id="native-zip-status" role="status"></p>
     </section>
     <script type="module" src="native-song-backups.mjs"></script>
-    <section class="copy editor" aria-labelledby="mirror-title">
-      <h2 id="mirror-title">Live FM-1 screen</h2>
+    <details class="copy editor" aria-labelledby="mirror-title">
+      <summary id="mirror-title">Live FM-1 screen</summary>
       <p>Verify a mirror-enabled FM-1 using Studio’s USB connection. The screen and mixer share that connection.</p>
       <button id="studio-mirror-toggle" type="button">Open live mirror</button>
       <button id="studio-mirror-fullscreen" type="button" disabled>Fullscreen mirror</button>
       <p id="studio-mirror-status" role="status"></p>
       <div id="studio-mirror-panel"></div>
-    </section>
-    <section class="editor song" aria-labelledby="song-title">
+    </details>
+    <section id="song-mode" class="editor song" aria-labelledby="song-title">
       <div class="editor-head">
         <div><p>ARRANGEMENT</p><h2 id="song-title">Song Mode</h2></div>
         <label>Song name<input id="song-name" value="Untitled song" maxlength="80"></label>
@@ -72,6 +85,7 @@
         <label>Scene name<input id="scene-name" maxlength="80"></label>
         <label>Scene bars<input id="scene-bars" type="number" min="1" max="16"></label>
         <label>Repeats<input id="scene-repeats" type="number" min="1" max="16"></label>
+        <button id="song-clip-mute" type="button" aria-pressed="false" disabled>Mute selected clip</button>
         <button id="clip-copy" disabled>Copy clip</button>
         <button id="clip-paste" disabled>Paste clip</button>
         <button type="button" id="clip-undo">Undo clip take</button>
@@ -113,11 +127,13 @@
       <div id="take-keys" class="settings" aria-label="Performance keys"></div>
     </section>
     <nav id="tracks" aria-label="Tracks"></nav>
-    <section class="editor" aria-label="Pattern editor">
+    <section id="looper" class="editor" aria-label="Looper">
       <div class="editor-head">
         <div><p id="track-number"></p><h1 id="title">Piano roll</h1></div>
         <div class="settings">
           <label>Patch<select id="patch" aria-label="Factory patch"></select></label>
+          <button id="read-live-program" type="button" disabled>Check FM-1 patch or kit</button>
+          <button id="apply-live-program" type="button" disabled>Apply patch or kit to FM-1</button>
           <label>Steps<select id="length" aria-label="Pattern length"></select></label>
           <label>Pan<input id="pan" type="number" min="0" max="255"></label>
           <label>Level<input id="level" type="number" min="0" max="100"></label>
@@ -131,8 +147,22 @@
           <option value="7">Chorus</option><option value="8">Drive</option>
         </select></label>
         <div id="fx-knobs" class="settings"></div>
+        <button id="read-live-filter" type="button" disabled>Read FM-1 filter</button>
+        <button id="apply-live-filter" type="button" disabled>Apply filter to FM-1</button>
       </div>
+      <details id="sound-edit" open><summary>Sound &amp; Drums</summary>
+        <div class="settings" id="live-envelope">
+          <label>FM-1 envelope stage <select id="live-envelope-stage">
+            <option value="0">Attack</option><option value="1">Decay</option><option value="2">Sustain</option><option value="3">Release</option>
+          </select></label>
+          <label>Hardware value <input id="live-envelope-value" type="number" min="0" max="127"></label>
+          <button id="read-live-envelope" type="button" disabled>Read envelope stage</button>
+          <button id="apply-live-envelope" type="button" disabled>Apply envelope stage</button>
+        </div>
+        <label>Find patch or kit <input id="patch-search" type="search" autocomplete="off"></label>
+        <div id="audition-pads" class="settings" aria-label="Browser sound audition"></div>
       <div id="instrument-editor" class="settings" aria-label="Instrument editor" hidden></div>
+      </details>
       <div id="generator" class="settings" hidden>
         <label>Style<select id="gen-style"></select></label>
         <label>Bars<select id="gen-bars"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
@@ -156,10 +186,13 @@
         <label>Offset <input id="timing" type="number" min="0" max="15" disabled></label>
         <span id="drum-controls" hidden><label>Drum lane <select id="drum-lane"></select></label>
           <label>Mute <input id="drum-mute" type="checkbox"></label>
-          <label>Solo <input id="drum-solo" type="checkbox"></label></span>
+          <label>Solo <input id="drum-solo" type="checkbox"></label>
+          <button id="read-live-pad" type="button" disabled>Read FM-1 pad</button>
+          <button id="apply-live-pad" type="button" disabled>Apply pad mute and solo</button></span>
         <button id="clear" disabled>Delete note</button>
       </div>
     </section>
+    </div>
     <p id="status" role="status" aria-live="polite"></p>
   </main>
   <script type="module" src="studio.js"></script>

@@ -52,11 +52,34 @@ function saveSong() {
   catch { $('status').textContent = 'Song storage is unavailable. Export to keep a copy.'; }
 }
 
+let draggedClip;
+
+function copyDraggedClip(destination, destinationTrack) {
+  const source = draggedClip;
+  if (!source || playing || songPlaying || take || generation || nativeImport ||
+      !arrangement.scenes.includes(source.scene) || !arrangement.scenes.includes(destination) ||
+      (source.track === 4) !== (destinationTrack === 4) ||
+      (source.scene === destination && source.track === destinationTrack)) return;
+  const part = structuredClone(source.scene.project.tracks[source.track]);
+  const destinationIndex = arrangement.scenes.indexOf(destination);
+  if (sceneIndex !== destinationIndex) {
+    sceneIndex = destinationIndex;
+    track = destinationTrack;
+    activateScene();
+  }
+  track = destinationTrack;
+  edit(next => { next.tracks[destinationTrack] = part; });
+}
+
 function drawSong() {
   if (!arrangement) return;
   const scene = arrangement.scenes[sceneIndex];
   $('song-name').value = arrangement.name;
   $('scene-name').value = scene.name;
+  const muted = !!(project.tracks[track].mix & (1 << 24));
+  $('song-clip-mute').textContent = muted ? 'Unmute selected clip' : 'Mute selected clip';
+  $('song-clip-mute').setAttribute('aria-pressed', String(muted));
+  $('song-clip-mute').disabled = !!(playing || songPlaying || take || generation || nativeImport);
   $('scene-bars').value = scene.bars;
   $('automation-bar').max = scene.bars;
   $('scene-repeats').value = scene.repeats;
@@ -72,48 +95,90 @@ function drawSong() {
   const grid = $('song-grid');
   grid.replaceChildren();
   const labels = ['Scene', 'Track 1', 'Track 2', 'Track 3', 'Track 4', 'Drums'];
+  const heading = document.createElement('div');
+  heading.className = 'song-row';
+  heading.append(...labels.map(label => {
+    const cell = document.createElement('strong');
+    cell.textContent = label;
+    return cell;
+  }));
+  grid.append(heading);
   let bar = 1;
-  const rows = labels.map((label, row) => {
-    const element = document.createElement('div');
-    element.className = 'song-row';
-    const title = document.createElement('strong');
-    title.textContent = label;
-    element.append(title);
-    arrangement.scenes.forEach((item, i) => {
+  arrangement.scenes.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'song-row';
+    labels.forEach((_, column) => {
       const button = document.createElement('button');
-      const part = row ? item.project.tracks[row - 1] : null;
+      const trackIndex = column - 1;
       button.type = 'button';
       button.className = 'song-clip';
-      button.setAttribute('aria-pressed', String(sceneIndex === i && (!row || track === row - 1)));
+      button.setAttribute('aria-pressed', String(sceneIndex === i && (!column || track === trackIndex)));
       if (activeScene === i) button.classList.add('active');
-      if (row) {
-        button.style.setProperty('--clip-color', colors[row - 1]);
-        button.textContent = (row === 5 ? drumKits[part.patch] : patches[part.patch]) ??
-          (row === 5 ? 'Drum clip' : 'Melodic clip');
+      if (column) {
+        const part = item.project.tracks[trackIndex];
+        button.dataset.scene = i;
+        button.dataset.track = trackIndex;
+        button.draggable = !playing && !songPlaying && !take && !generation;
+        button.addEventListener('dragstart', event => {
+          if (!button.draggable || nativeImport) {
+            event.preventDefault();
+            return;
+          }
+          draggedClip = { scene: item, track: trackIndex };
+          event.dataTransfer.effectAllowed = 'copy';
+          event.dataTransfer.setData('text/plain', 'SLAP Studio clip');
+        });
+        button.addEventListener('dragend', () => { draggedClip = undefined; });
+        button.addEventListener('dragover', event => {
+          if (!draggedClip || (draggedClip.track === 4) !== (trackIndex === 4)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+        });
+        button.addEventListener('drop', event => {
+          if (!draggedClip) return;
+          event.preventDefault();
+          copyDraggedClip(item, trackIndex);
+          draggedClip = undefined;
+        });
+        button.style.setProperty('--clip-color', colors[trackIndex]);
+        button.textContent = (column === 5 ? drumKits[part.patch] : patches[part.patch]) ??
+          (column === 5 ? 'Drum clip' : 'Melodic clip');
+        const length = patternLength(part.mix);
+        const lanes = eventLanes(part);
+        const preview = document.createElement('span');
+        preview.className = 'clip-preview';
+        preview.setAttribute('aria-hidden', 'true');
+        for (let cell = 0; cell < 16; cell++) {
+          const start = Math.floor(cell * length / 16);
+          const end = Math.ceil((cell + 1) * length / 16);
+          const tick = document.createElement('i');
+          tick.classList.toggle('note', lanes.some(lane => lane.slice(start, end).some(Boolean)));
+          preview.append(tick);
+        }
         const meta = document.createElement('small');
-        meta.textContent = `${patternLength(part.mix)} steps${part.mix & (1 << 24) ? ' · Muted' : ''}`;
-        button.append(meta);
+        meta.textContent = `${length} steps${part.mix & (1 << 24) ? ' · Muted' : ''}`;
+        button.append(preview, meta);
       } else {
         button.textContent = `Bar ${bar} · ${item.name} ×${item.repeats}`;
-        bar += item.bars * item.repeats;
       }
       button.addEventListener('click', () => {
         if (songPlaying) {
-          if (row) track = row - 1;
+          if (column) track = trackIndex;
           if (activeScene !== i) send('song-queue', { scene: i });
           draw();
           return;
         }
         if (take || generation) return;
         sceneIndex = i;
-        if (row) track = row - 1;
+        if (column) track = trackIndex;
         activateScene();
+        if (column) $('looper').scrollIntoView({ block: 'start' });
       });
-      element.append(button);
+      row.append(button);
     });
-    return element;
+    grid.append(row);
+    bar += item.bars * item.repeats;
   });
-  grid.append(...rows);
 }
 
 function activateScene() {
@@ -188,6 +253,7 @@ for (const [id, field] of [['scene-name', 'name'], ['scene-bars', 'bars'], ['sce
 }
 $('scene-add').onclick = () => changeScenes(() => {
   const empty = structuredClone(project);
+  delete empty.nativeOrigin;
   empty.tracks.forEach(part => {
     for (const row of [...eventLanes(part), ...part.offsets, ...part.modes, ...part.durations]) row.fill(0);
   });
@@ -208,6 +274,10 @@ for (const [id, delta] of [['scene-earlier', -1], ['scene-later', 1]])
     sceneIndex += delta;
     arrangement.scenes.splice(sceneIndex, 0, scene);
   });
+$('song-clip-mute').onclick = () => {
+  if (!project || playing || nativeImport) return;
+  edit(next => { next.tracks[track].mix ^= 1 << 24; });
+};
 $('clip-copy').onclick = () => {
   clipClipboard = { drum: track === 4, part: structuredClone(project.tracks[track]) };
   drawSong();
@@ -247,6 +317,8 @@ function send(command, fields = {}) {
 let nativeImport, nativeImportId = 0;
 function requestNativeSong(command, fields) {
   if (!project) throw new Error('Enable Studio audio first.');
+  if (nativeImport) throw new Error('A native song request is already running.');
+  if (fields.append && arrangement.scenes.length >= 16) throw new Error('Song Mode supports up to 16 scenes.');
   if (playing || songPlaying || take || generation) throw new Error('Stop Studio playback and recording first.');
   return new Promise((resolve, reject) => {
     const id = ++nativeImportId;
@@ -254,11 +326,11 @@ function requestNativeSong(command, fields) {
       nativeImport = undefined;
       reject(new Error('The Studio audio engine did not answer.'));
     }, 5000);
-    nativeImport = { id, resolve, reject, timer, origin: fields.origin };
+    nativeImport = { id, resolve, reject, timer, origin: fields.origin, append: fields.append };
     send(command, { ...fields, id });
   });
 }
-connectNativeSongEditor((bytes, origin) => requestNativeSong('import-native-song', { bytes, origin, mixer: project?.mixer }));
+connectNativeSongEditor((bytes, origin, append) => requestNativeSong('import-native-song', { bytes, origin, append, mixer: project?.mixer }));
 
 const projectKey = 'slap-5-project';
 function sync({ filtersOnly = false } = {}) {
@@ -390,6 +462,23 @@ for (const [id, field] of [['mix-level', 'autoLevel'], ['mix-auto', 'autoMix']])
 $('studio-mixer').ontoggle = () => { if (worklet) send('meters', { enabled: $('studio-mixer').open }); if (project && $('studio-mixer').open) drawMixer(); };
 
 function drawInstrument(part) {
+  const pads = $('audition-pads');
+  pads.replaceChildren(...(track === 4 ? drumNotes : [48, 60, 67, 72]).map(pitch => {
+    const pad = document.createElement('button');
+    pad.type = 'button';
+    pad.textContent = noteLabel(pitch);
+    pad.addEventListener('click', () => {
+      send('audition', { track, pitch });
+      if (track === 4) {
+        const drumLane = $('drum-lane');
+        drumLane.value = drumRow(pitch);
+        drumLane.dispatchEvent(new Event('change'));
+        $('audition-pads').children[drumNotes.indexOf(pitch)]?.focus({ preventScroll: true });
+      }
+    });
+    return pad;
+  }));
+  filterPatches();
   const panel = $('instrument-editor');
   const engine = engines[part.patch];
   panel.hidden = track === 4 || (engine !== 0 && engine !== 2);
@@ -486,6 +575,7 @@ function draw() {
   $('swing').value = project.swing;
   $('metro').value = project.metronome;
   const page = Number($('fx-page').value);
+  updateFilterControls();
   $('fx-knobs').replaceChildren(...fxPanels[page].map((name, knob) => {
     const label = document.createElement('label');
     const control = document.createElement('input');
@@ -698,7 +788,7 @@ function drawTakeKeys() {
 
 let mirrorFrame, mirrorSession;
 let probingFm1 = false, verifiedFm1, mixerRead;
-let readingSongs = false;
+let readingSongs = false, filterRead;
 const songReader = createSongReader(data => {
   const output = verifiedOutput();
   if (!output) throw new Error('FM-1 disconnected');
@@ -746,11 +836,14 @@ function verifiedOutput() {
 function updateMidiProbe() {
   if (!verifiedOutput()) {
     verifiedFm1 = null;
+    filterRead?.finish(false);
     songReader.cancel();
     mirrorSession?.close();
   }
+  $('connection-state').textContent = verifiedFm1 ? 'FM-1 connected · USB' : 'FM-1 disconnected';
   refreshNativeRestore();
   $('native-zip-device').disabled = probingFm1 || !verifiedFm1 || readingSongs;
+  updateFilterControls();
   $('midi-mix').disabled = probingFm1 || !verifiedFm1 || !!mixerRead;
   $('midi-read-mix').disabled = probingFm1 || !verifiedFm1?.mixerRead || !!mixerRead;
   $('midi-probe').disabled = probingFm1 || readingSongs || !midiAccess?.sysexEnabled || !$('midi-input').value || !$('midi-output').value;
@@ -778,6 +871,27 @@ function attachMidiInputs() {
       const [status, pitch, velocity] = data;
       if (status === 0xf0 && verifiedFm1?.input === input) songReader.receive(data);
       if (status === 0xf0 && mirrorSession?.input === input) mirrorSession.onData(data);
+      if (filterRead && input === verifiedFm1?.input && status === filterRead.channel) {
+        if (filterRead.command === 109) {
+          if (pitch === 110 + filterRead.value) {
+            filterRead.envelope = velocity;
+            filterRead.finish(true);
+          }
+        } else if (filterRead.command === 107) {
+          if (pitch === 107 && velocity < 64 && (velocity & 15) === filterRead.value) {
+            filterRead.pad = velocity;
+            filterRead.finish(true);
+          }
+        } else if (filterRead.command === 104) {
+          if (pitch === 105 || pitch === 106) filterRead.program = velocity + (pitch - 105) * 128;
+          if (pitch === 104 && velocity === 127) filterRead.finish(filterRead.program !== undefined);
+        } else {
+          if (pitch === 74) filterRead.cutoff = velocity;
+          if (pitch === 71) filterRead.resonance = velocity;
+          if (pitch === 103 && velocity === 127)
+            filterRead.finish(filterRead.cutoff !== undefined && filterRead.resonance !== undefined);
+        }
+      }
       if ((status & 0xf0) === 0xb0 && mixerRead && verifiedOutput()) {
         const track = mixerRead.tracks[(status & 15) - mixerRead.base];
         if (track && !track.done) {
@@ -795,7 +909,8 @@ function attachMidiInputs() {
   }
 }
 
-$('use-midi').addEventListener('click', async () => {
+async function enableMidi() {
+  if (midiAccess?.sysexEnabled) return;
   $('use-midi').disabled = true;
   try {
     try {
@@ -811,6 +926,39 @@ $('use-midi').addEventListener('click', async () => {
   } catch (error) {
     $('status').textContent = `MIDI unavailable. ${error.message}`;
     $('use-midi').disabled = false;
+  }
+}
+
+$('use-midi').addEventListener('click', enableMidi);
+$('connect-fm1').addEventListener('click', async () => {
+  const button = $('connect-fm1');
+  button.disabled = true;
+  $('connect-status').textContent = 'Looking for a compatible FM-1 over USB…';
+  try {
+    if (!navigator.requestMIDIAccess) throw new Error('Use a browser with Web MIDI support, or continue offline.');
+    const midi = enableMidi();
+    $('start').click();
+    await midi;
+    if (!midiAccess) throw new Error('USB MIDI access is unavailable. Check browser permissions.');
+    for (const id of ['midi-input', 'midi-output']) {
+      const select = $(id);
+      const ports = [...select.options].filter(option => option.value);
+      const named = ports.filter(option => /FM[- ]?1/i.test(option.text));
+      if (named.length === 1) select.value = named[0].value;
+      else if (ports.length === 1) select.value = ports[0].value;
+      select.dispatchEvent(new Event('change'));
+    }
+    if (!midiAccess?.sysexEnabled) throw new Error('Allow USB MIDI SysEx access to verify FM-1.');
+    if (!$('midi-input').value || !$('midi-output').value)
+      throw new Error('Connect FM-1 by USB or select its input and output below, then verify it.');
+    await probeFm1();
+    if (!verifiedOutput()) throw new Error($('status').textContent || 'FM-1 did not answer.');
+    $('connect-status').textContent = 'FM-1 verified. Stop hardware playback and enable SONG BACKUP to read saved loops.';
+    $('my-loops').scrollIntoView({ block: 'start' });
+  } catch (error) {
+    $('connect-status').textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -877,7 +1025,7 @@ $('midi-output').addEventListener('change', () => {
   updateMidiProbe();
   $('midi-test').disabled = !$('midi-output').value;
 });
-$('midi-probe').addEventListener('click', async () => {
+async function probeFm1() {
   if (probingFm1 || mixerRead || !midiAccess?.sysexEnabled) return;
   const input = midiAccess.inputs.get($('midi-input').value);
   const output = midiAccess.outputs.get($('midi-output').value);
@@ -901,7 +1049,203 @@ $('midi-probe').addEventListener('click', async () => {
     attachMidiInputs();
     updateMidiProbe();
   }
-});
+}
+$('midi-probe').addEventListener('click', probeFm1);
+function updateFilterControls() {
+  const blocked = !project || !verifiedFm1 || probingFm1 || filterRead ||
+    readingSongs || mixerRead || playing || songPlaying || take || generation;
+  $('live-envelope').hidden = track === 4;
+  $('read-live-envelope').disabled = $('apply-live-envelope').disabled = !!blocked || track === 4;
+  $('read-live-pad').disabled = $('apply-live-pad').disabled = !!blocked || track !== 4;
+  $('read-live-program').disabled = !!blocked;
+  $('apply-live-program').disabled = !!blocked;
+  $('read-live-filter').disabled = $('apply-live-filter').disabled = !!blocked || Number($('fx-page').value) !== 1;
+}
+
+function requestLiveSound(output, channel, command, complete, value = 0) {
+  const request = { channel, command, value, finish(success) {
+    clearTimeout(timer);
+    filterRead = null;
+    updateFilterControls();
+    complete(success && verifiedOutput() === output ? request : null);
+  } };
+  const timer = setTimeout(() => request.finish(false), 1500);
+  filterRead = request;
+  updateFilterControls();
+  try {
+    output.send([channel, command, value]);
+  } catch {
+    request.finish(false);
+  }
+}
+
+function editLiveFilter(apply) {
+  const output = verifiedOutput();
+  const base = $('midi-base').valueAsNumber;
+  if (!output || !project || filterRead || mixerRead || readingSongs || playing ||
+      songPlaying || take || generation || Number($('fx-page').value) !== 1 ||
+      !Number.isInteger(base) || base < 1 || base > 12) return;
+  const index = track;
+  const original = project;
+  const config = original.tracks[index].fx[1];
+  const cutoff = config & 255;
+  const resonance = config >>> 24;
+  const channel = 0xb0 | (base - 1 + index);
+  $('status').textContent = 'Reading the FM-1 filter.';
+  const stillCurrent = () => verifiedOutput() === output && project === original &&
+    track === index && $('midi-base').valueAsNumber === base &&
+    !playing && !songPlaying && !take && !generation;
+  requestLiveSound(output, channel, 103, actual => {
+    if (!actual || !stillCurrent()) {
+      $('status').textContent = 'FM-1 filter read incomplete. Check firmware support, CC RX and the MIDI channel.';
+      return;
+    }
+    if (!apply) {
+      if (actual.cutoff > fxLimit(1, 0) || actual.resonance > fxLimit(1, 3)) {
+        $('status').textContent = 'FM-1 reported out-of-range values.';
+        return;
+      }
+      edit(next => {
+        next.tracks[index].fx[1] = ((config & 0x00ffff00) | actual.cutoff | actual.resonance << 24) >>> 0;
+      });
+      $('status').textContent = 'Read FM-1 cutoff and resonance into Studio.';
+      return;
+    }
+    try {
+      output.send([channel, 74, cutoff]);
+      output.send([channel, 71, resonance]);
+    } catch {
+      $('status').textContent = 'Filter send interrupted. Read the FM-1 before retrying.';
+      return;
+    }
+    requestLiveSound(output, channel, 103, result => {
+      $('status').textContent = result?.cutoff === cutoff && result.resonance === resonance
+        ? 'FM-1 verified cutoff and resonance.'
+        : 'Filter write unverified. Read the FM-1 before retrying.';
+    });
+  });
+}
+$('read-live-filter').onclick = () => editLiveFilter(false);
+$('apply-live-filter').onclick = () => editLiveFilter(true);
+
+function liveProgram(apply) {
+  const output = verifiedOutput();
+  const base = $('midi-base').valueAsNumber;
+  if (!output || !project || filterRead || mixerRead || readingSongs || playing ||
+      songPlaying || take || generation || !Number.isInteger(base) || base < 1 || base > 12) return;
+  const index = track;
+  const original = project;
+  const patch = original.tracks[index].patch;
+  const names = index === 4 ? drumKits : patches;
+  if (apply && index === 4 && patch < legacyDrumKits) {
+    $('status').textContent = 'Choose a current factory kit before applying it to the FM-1.';
+    return;
+  }
+  const channel = 0xb0 | (base - 1 + index);
+  requestLiveSound(output, channel, 104, result => {
+    if (!result || project !== original || track !== index || $('midi-base').valueAsNumber !== base ||
+        playing || songPlaying || take || generation) {
+      $('status').textContent = 'FM-1 patch or kit read incomplete. Check firmware support and CC RX.';
+      return;
+    }
+    if (!apply) {
+      $('status').textContent = `FM-1 track ${index + 1}: ${names[result.program] || `Program ${result.program}`}.`;
+      return;
+    }
+    try {
+      output.send([channel, 105 + (patch >>> 7), patch & 127]);
+    } catch {
+      $('status').textContent = 'FM-1 patch or kit send interrupted.';
+      return;
+    }
+    requestLiveSound(output, channel, 104, verified => {
+      $('status').textContent = verified?.program === patch
+        ? `FM-1 verified ${names[patch]} on track ${index + 1}.`
+        : 'FM-1 did not verify the selected patch or kit. Stop hardware playback and check again.';
+    });
+  });
+}
+$('read-live-program').onclick = () => liveProgram(false);
+$('apply-live-program').onclick = () => liveProgram(true);
+
+function editLivePad(apply) {
+  const output = verifiedOutput();
+  const base = $('midi-base').valueAsNumber;
+  if (!output || !project || track !== 4 || filterRead || mixerRead || readingSongs ||
+      playing || songPlaying || take || generation || !Number.isInteger(base) || base < 1 || base > 12) return;
+  const pad = Number($('drum-lane').value);
+  const original = project;
+  if (!Number.isInteger(pad) || pad < 0 || pad >= 16) return;
+  const channel = 0xb0 | (base + 3);
+  const mask = 0x10001 << pad;
+  const expected = pad | (original.drumFilters >>> pad & 1) << 4 |
+    (original.drumFilters >>> (pad + 16) & 1) << 5;
+  requestLiveSound(output, channel, 107, result => {
+    if (!result || project !== original || track !== 4 || Number($('drum-lane').value) !== pad ||
+        $('midi-base').valueAsNumber !== base || playing || songPlaying || take || generation) {
+      $('status').textContent = 'FM-1 pad read incomplete. Check firmware support and CC RX.';
+      return;
+    }
+    if (!apply) {
+      const flags = ((result.pad >>> 4 & 1) | (result.pad >>> 5 & 1) << 16) << pad;
+      edit(next => { next.drumFilters = ((next.drumFilters & ~mask) | flags) >>> 0; });
+      $('status').textContent = `Read FM-1 pad ${pad + 1} mute and solo.`;
+      return;
+    }
+    try {
+      output.send([channel, 108, expected]);
+    } catch {
+      $('status').textContent = 'FM-1 pad send interrupted.';
+      return;
+    }
+    requestLiveSound(output, channel, 107, verified => {
+      $('status').textContent = verified?.pad === expected
+        ? `FM-1 verified pad ${pad + 1} mute and solo.`
+        : 'FM-1 did not verify the pad. Stop hardware playback and check again.';
+    }, pad);
+  }, pad);
+}
+$('read-live-pad').onclick = () => editLivePad(false);
+$('apply-live-pad').onclick = () => editLivePad(true);
+
+function editLiveEnvelope(apply) {
+  const output = verifiedOutput();
+  const base = $('midi-base').valueAsNumber;
+  if (!output || !project || track === 4 || filterRead || mixerRead || readingSongs ||
+      playing || songPlaying || take || generation || !Number.isInteger(base) || base < 1 || base > 12) return;
+  const index = track;
+  const stage = Number($('live-envelope-stage').value);
+  const control = $('live-envelope-value');
+  const expected = control.valueAsNumber;
+  if (!within(stage, 0, 3) || (apply && !within(expected, 0, 127))) return;
+  const channel = 0xb0 | (base - 1 + index);
+  requestLiveSound(output, channel, 109, result => {
+    if (!result || track !== index || Number($('live-envelope-stage').value) !== stage ||
+        $('midi-base').valueAsNumber !== base || playing || songPlaying || take || generation) {
+      $('status').textContent = 'FM-1 envelope read incomplete. Check firmware support and CC RX.';
+      return;
+    }
+    if (!apply) {
+      control.value = result.envelope;
+      $('status').textContent = 'Read FM-1 envelope stage.';
+      return;
+    }
+    try {
+      output.send([channel, 110 + stage, expected]);
+    } catch {
+      $('status').textContent = 'FM-1 envelope write interrupted.';
+      return;
+    }
+    requestLiveSound(output, channel, 109, verified => {
+      $('status').textContent = verified?.envelope === expected
+        ? 'FM-1 verified envelope stage.'
+        : 'FM-1 did not verify the envelope stage. Stop hardware playback and check again.';
+    }, stage);
+  }, stage);
+}
+$('read-live-envelope').onclick = () => editLiveEnvelope(false);
+$('apply-live-envelope').onclick = () => editLiveEnvelope(true);
+
 function requestMixer(output, base, complete) {
   const tracks = Array.from({length: 5}, () => ({}));
   const finish = success => {
@@ -1068,6 +1412,13 @@ numberInput('hold-ms', 0, 190214, (p, value) => {
   note.duration = durationUnits(value);
   setNote(p.tracks[track], lane, step, note);
 });
+function filterPatches() {
+  const select = $('patch');
+  const query = $('patch-search').value.trim().toLowerCase();
+  for (const option of select.options)
+    option.hidden = !option.selected && !option.text.toLowerCase().includes(query);
+}
+$('patch-search').addEventListener('input', filterPatches);
 $('patch').addEventListener('change', () => {
   edit(p => {
     p.tracks[track].patch = Number($('patch').value);
@@ -1109,6 +1460,7 @@ $('play').addEventListener('click', () => {
   playing = !playing;
   send('transport', { playing });
   $('play').textContent = playing ? 'Stop' : 'Play';
+  updateFilterControls();
   $('gen-apply').disabled = songPlaying && activeScene < 0 || !!generation || !!take;
   $('take').disabled = (playing && !take) || !!generation;
   $('quick-take').disabled = !!generation;
@@ -1138,6 +1490,8 @@ $('import').addEventListener('change', async () => {
   } finally { $('import').value = ''; }
 });
 $('start').addEventListener('click', async () => {
+  $('studio-workspace').hidden = false;
+  document.querySelector('.studio-workspaces').hidden = false;
   $('start').disabled = true;
   try {
     context = new AudioContext({ sampleRate: 44100 });
@@ -1263,15 +1617,22 @@ $('start').addEventListener('click', async () => {
         try {
           if (!data.result) throw new Error('The firmware decoder rejected the saved song.');
           const next = validateProject({ ...data.project, nativeOrigin: request.origin });
-          stateBefore.push(project);
-          if (stateBefore.length > 100) stateBefore.shift();
+          if (request.append) {
+            if (arrangement.scenes.length >= 16) throw new Error('Song Mode supports up to 16 scenes.');
+            const bars = Math.max(1, ...next.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
+            arrangement.scenes.splice(++sceneIndex, 0, { name: `FM-1 Slot ${request.origin.slot}`, bars, repeats: 1, project: next });
+            stateBefore = [];
+          } else {
+            stateBefore.push(project);
+            if (stateBefore.length > 100) stateBefore.shift();
+          }
           stateAfter = [];
           project = next;
           step = lane = 0;
           sync();
           request.resolve(data.result === 2
             ? 'Loaded editable copy using DUBSTEP. The native archive still contains DUB ROOM.'
-            : 'Loaded an editable copy into the current scene.');
+            : request.append ? 'Added an editable FM-1 loop as a new scene.' : 'Loaded an editable copy into the current scene.');
         } catch (error) {
           send('project', { project });
           request.reject(error);

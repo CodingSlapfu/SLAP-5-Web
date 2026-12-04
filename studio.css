@@ -105,3 +105,19 @@ header nav { margin: 0; }
     width: calc(41vw - 16px);
   }
 }
+
+[hidden] { display: none !important; }
+.studio-workspaces { display: flex; gap: .6rem; flex-wrap: wrap; margin: 1rem 0; }
+.studio-workspaces a { padding: .55rem .7rem; border: 1px solid #343743; border-radius: .4rem; }
+.connect h1 { margin: .25rem 0; font-size: clamp(1.65rem, 5vw, 3rem); }
+#connect-fm1 { background: #ffe15b; color: #111; border-color: #ffe15b; }
+#connection-state { color: #c8cdd8; font-size: .85rem; }
+#song-grid { overflow: auto; }
+#song-grid .song-row { display: grid; grid-template-columns: minmax(8rem, 1.2fr) repeat(5, minmax(6rem, 1fr)); min-width: 40rem; gap: .4rem; }
+.clip-preview { display: grid; grid-template-columns: repeat(16, 1fr); gap: 1px; margin: .3rem 0; }
+.clip-preview i { height: .3rem; background: #30313a; }
+.clip-preview .note { background: var(--clip-color); }
+#audition-pads { margin-block: .5rem; }
+
+.song-clip[draggable=true] { cursor: grab; }
+.song-clip[draggable=true]:active { cursor: grabbing; }

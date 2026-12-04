@@ -3,6 +3,7 @@ import { exportNativeSongs, importNativeSongs } from './native-song-zip.mjs';
 
 const input = document.getElementById('native-zip-open');
 const slots = document.getElementById('native-zip-slots');
+const appendSong = document.getElementById('native-zip-append');
 const editSong = document.getElementById('native-zip-edit');
 const restore = document.getElementById('native-zip-restore');
 const writeScene = document.getElementById('native-write-scene');
@@ -50,6 +51,7 @@ function setBusy(value) {
   slots.disabled = value || !archive.length;
   save.disabled = value || !archive.length;
   editSong.disabled = value || slots.value === 'all' || !archive.length;
+  appendSong.disabled = editSong.disabled;
   restore.disabled = editSong.disabled || !restoreAvailable();
   writeScene.disabled = value || !restoreAvailable();
   destination.disabled = value;
@@ -123,18 +125,20 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
 slots.addEventListener('change', () => setBusy(busy));
 
 export function connectNativeSongEditor(importSong) {
-  editSong.addEventListener('click', async () => {
+  const open = append => async () => {
     const song = archive.find(item => String(item.slot) === slots.value);
     if (!song || busy) return;
     setBusy(true);
     try {
-      status.textContent = await importSong(song.bytes, { slot: song.slot, sha256: await nativeDigest(song.bytes) });
+      status.textContent = await importSong(song.bytes, { slot: song.slot, sha256: await nativeDigest(song.bytes) }, append);
     } catch (error) {
       status.textContent = `Could not edit native slot. ${error.message}`;
     } finally {
       setBusy(false);
     }
-  });
+  };
+  editSong.addEventListener('click', open(false));
+  appendSong.addEventListener('click', open(true));
 }
 
 input.addEventListener('change', async () => {

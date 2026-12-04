@@ -6,6 +6,7 @@ const slots = document.getElementById('native-zip-slots');
 const appendSong = document.getElementById('native-zip-append');
 const editSong = document.getElementById('native-zip-edit');
 const restore = document.getElementById('native-zip-restore');
+const restoreBank = document.getElementById('native-zip-restore-bank');
 const writeScene = document.getElementById('native-write-scene');
 const destination = document.getElementById('native-write-slot');
 const save = document.getElementById('native-zip-save');
@@ -46,7 +47,7 @@ function setArchive(songs) {
     : 'No saved song slots on this FM-1.';
 }
 
-export async function readNativeBackups(readSongs) {
+export async function readNativeBackups(readSongs, complete = false) {
   if (busy) return;
   setBusy(true);
   try {
@@ -54,7 +55,9 @@ export async function readNativeBackups(readSongs) {
     const songs = await readSongs();
     // Check native headers before replacing the previously opened archive.
     if (songs.length) await exportNativeSongs(songs);
+    if (complete) await downloadSongs(songs, 'slap5-all-banks.zip', true);
     setArchive(songs);
+    if (complete) status.textContent = `Backed up the full FM-1 bank · ${songs.length} occupied of 8 slots.`;
   } catch (error) {
     status.textContent = `Could not read FM-1 songs. ${error.message}`;
   } finally {
@@ -74,14 +77,15 @@ function setBusy(value) {
   editSong.disabled = value || slots.value === 'all' || !archive.length;
   appendSong.disabled = editSong.disabled;
   restore.disabled = editSong.disabled || !restoreAvailable();
+  restoreBank.disabled = value || !archive.length || !restoreAvailable();
   writeScene.disabled = value || !restoreAvailable();
   destination.disabled = value;
 }
 
 export function refreshNativeRestore() { setBusy(busy); }
 
-async function downloadSongs(songs, filename) {
-  const zip = await exportNativeSongs(songs);
+async function downloadSongs(songs, filename, complete = false) {
+  const zip = await exportNativeSongs(songs, { complete });
   const url = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
   const link = document.createElement('a');
   link.href = url;
@@ -136,6 +140,58 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
       setBusy(false);
     }
   };
+  let bankRestore;
+  restoreBank.addEventListener('click', async () => {
+    if (busy || !available() || !archive.length) return;
+    const device = session();
+    const current = bankRestore;
+    if (current && (current.device !== device || current.archive !== archive)) bankRestore = undefined;
+    setBusy(true);
+    try {
+      if (!bankRestore) {
+        status.textContent = 'Reading existing FM-1 slots before bank restoration…';
+        const original = await read();
+        if (session() !== device) throw new Error('FM-1 connection changed.');
+        await downloadSongs(original, 'slap5-before-bank-restore.zip', true);
+        if (!confirm('Confirm the original bank ZIP downloaded. Continue with one armed and verified slot at a time?')) {
+          status.textContent = 'Bank restore canceled.';
+          return;
+        }
+        bankRestore = { device, archive, originals: new Map(original.map(song => [song.slot, song.bytes])),
+          pending: archive.slice().sort((a, b) => a.slot - b.slot) };
+        status.textContent = `On the FM-1, arm slot ${bankRestore.pending[0].slot}. Press Restore next slot when ready.`;
+        restoreBank.textContent = 'Restore next slot';
+        return;
+      }
+      const next = bankRestore.pending[0];
+      const [old] = await read(next.slot);
+      if (session() !== device) throw new Error('FM-1 connection changed.');
+      const expected = bankRestore.originals.get(next.slot);
+      if (old ? !equalBytes(expected, old.bytes) : expected !== undefined)
+        throw new Error(`Slot ${next.slot} changed. Restart from a fresh bank backup.`);
+      if (!old || !equalBytes(old.bytes, next.bytes)) {
+        await write(next.slot, next.bytes, old?.bytes);
+        if (session() !== device) throw new Error('FM-1 connection changed.');
+        const [verified] = await read(next.slot);
+        if (session() !== device) throw new Error('FM-1 connection changed.');
+        if (!equalBytes(verified?.bytes, next.bytes)) throw new Error(`Readback differed for slot ${next.slot}.`);
+      }
+      bankRestore.pending.shift();
+      if (bankRestore.pending.length) {
+        status.textContent = `Verified slot ${next.slot}. Arm slot ${bankRestore.pending[0].slot} and press Restore next slot.`;
+      } else {
+        bankRestore = undefined;
+        restoreBank.textContent = 'Restore saved bank';
+        status.textContent = 'Restored and verified all occupied slots from the archive.';
+      }
+    } catch (error) {
+      bankRestore = undefined;
+      restoreBank.textContent = 'Restore saved bank';
+      status.textContent = `Bank restore stopped. Keep the original ZIP. ${error.message}`;
+    } finally {
+      setBusy(false);
+    }
+  });
   restore.addEventListener('click', () => {
     const song = archive.find(item => String(item.slot) === slots.value);
     if (song) transfer(song.slot, () => ({ bytes: song.bytes }));

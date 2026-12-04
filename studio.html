@@ -29,6 +29,7 @@
     <details class="copy editor" aria-labelledby="mirror-title" open>
       <summary id="mirror-title">Live FM-1 screen</summary>
       <button id="studio-mirror-toggle" type="button">Open live mirror</button>
+      <a href="mirror/" target="_blank" rel="noopener">Mirror controls</a>
       <button id="studio-mirror-fullscreen" type="button" disabled>Fullscreen mirror</button>
       <p id="studio-mirror-status" role="status"></p>
       <div id="studio-mirror-panel"></div>
@@ -40,6 +41,8 @@
       </div>
       <div class="settings">
         <button id="song-play" disabled>Play song</button>
+        <button id="auto-song" type="button" disabled>Auto Song</button>
+        <button id="auto-song-undo" type="button" disabled>Undo Auto Song</button>
         <label>Loop<select id="song-loop"><option value="off">Off</option><option value="song">Song</option><option value="scene">Scene</option></select></label>
         <button id="scene-add" disabled>Add scene</button>
         <button id="scene-copy" disabled>Duplicate</button>
@@ -50,6 +53,16 @@
         <label class="import">Import song<input id="song-import" type="file" accept=".json,application/json" disabled></label>
       </div>
       <div id="song-grid" aria-label="Scenes and clips"></div>
+      <details id="transition-controls">
+        <summary>Arrangement tracks</summary>
+        <div class="settings">
+          <label>Type <select id="transition-kind">
+            <option value="roll">Drum rolls</option><option value="breakdown">Breakdowns</option><option value="breakout">Breakouts</option>
+          </select></label>
+          <button id="transition-add" type="button">Add track</button>
+        </div>
+        <div id="transition-grid" aria-label="Arrangement clips"></div>
+      </details>
       <div class="settings">
         <label>Scene name<input id="scene-name" maxlength="80"></label>
         <label>Scene bars<input id="scene-bars" type="number" min="1" max="16"></label>
@@ -76,6 +89,7 @@
       <p id="native-zip-status" role="status"></p>
       <div class="settings">
         <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
+        <button id="native-zip-all" type="button" disabled>Backup All Banks</button>
         <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
       </div>
       <details class="native-transfer" open>
@@ -85,6 +99,7 @@
         <button id="native-zip-edit" type="button" disabled>Edit selected slot</button>
         <button id="native-zip-append" type="button" disabled>Add slot as scene</button>
         <button id="native-zip-restore" type="button" disabled>Restore selected slot to FM-1</button>
+        <button id="native-zip-restore-bank" type="button" disabled>Restore saved bank</button>
         <button id="native-zip-save" type="button" disabled>Download ZIP</button>
       </div>
       <div class="settings">
@@ -168,7 +183,7 @@
           <button id="read-live-envelope" type="button" disabled>Read envelope stage</button>
           <button id="apply-live-envelope" type="button" disabled>Apply envelope stage</button>
         </div>
-        <label>Find patch or kit <input id="patch-search" type="search" autocomplete="off"></label>
+        <label>Find patch or kit <input id="patch-search" type="search" autocomplete="off"></label> <output id="patch-count" aria-live="polite"></output>
         <div id="audition-pads" class="settings" aria-label="Browser sound audition"></div>
       <div id="instrument-editor" class="settings" aria-label="Instrument editor" hidden></div>
       </details>

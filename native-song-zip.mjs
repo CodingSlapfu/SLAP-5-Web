@@ -48,8 +48,8 @@ async function transform(bytes, operation, limit) {
   }
 }
 
-export async function exportNativeSongs(songs) {
-  need(Array.isArray(songs) && songs.length >= 1 && songs.length <= 8, 'Select one to eight native songs');
+export async function exportNativeSongs(songs, { complete = false } = {}) {
+  need(Array.isArray(songs) && (complete || songs.length >= 1) && songs.length <= 8, 'Select one to eight native songs');
   const slots = new Set(), entries = [], manifest = { format: 'slap5-native-songs', version: 1, songs: [] };
   for (const { slot, bytes } of songs) {
     need(Number.isInteger(slot) && slot >= 1 && slot <= 8 && !slots.has(slot), 'Invalid or duplicate native slot');
@@ -59,6 +59,9 @@ export async function exportNativeSongs(songs) {
     entries.push({ name: songName(slot), data });
     manifest.songs.push({ slot, version, size: data.length, sha256: await hash(data) });
   }
+  if (complete) manifest.banks = [{
+    id: 'fm1-native', slots: Array.from({ length: 8 }, (_, i) => ({ slot: i + 1, occupied: slots.has(i + 1) })),
+  }];
   entries.unshift({ name: manifestName, data: utf8.encode(JSON.stringify(manifest)) });
   const out = new Uint8Array(maxZip), v = view(out);
   let at = 0;
@@ -104,7 +107,7 @@ export async function importNativeSongs(bytes) {
   const u16 = at => v.getUint16(at, true), u32 = at => v.getUint32(at, true);
   const count = u16(end + 10), directory = u32(end + 16);
   need(u32(end) === 0x06054b50 && u32(end + 4) === 0 && !u16(end + 20) &&
-    count >= 2 && count <= 9 && u16(end + 8) === count && directory < end &&
+    count >= 1 && count <= 9 && u16(end + 8) === count && directory < end &&
     u32(end + 12) === end - directory, 'Invalid ZIP directory');
   let at = directory, offset = 0;
   const files = new Map();
@@ -131,6 +134,14 @@ export async function importNativeSongs(bytes) {
   const manifest = JSON.parse(text.decode(files.get(manifestName)));
   need(manifest?.format === 'slap5-native-songs' && manifest.version === 1 &&
     Array.isArray(manifest.songs) && manifest.songs.length === count - 1, 'Unsupported song archive manifest');
+  need(count > 1 || manifest.banks, 'Empty archive lacks bank inventory');
+  if (manifest.banks !== undefined) {
+    const bank = manifest.banks?.[0];
+    need(Array.isArray(manifest.banks) && manifest.banks.length === 1 &&
+      bank?.id === 'fm1-native' && Array.isArray(bank.slots) && bank.slots.length === 8 &&
+      bank.slots.every((entry, i) => entry?.slot === i + 1 && entry.occupied === files.has(songName(i + 1))),
+      'Invalid native bank inventory');
+  }
   files.delete(manifestName);
   const songs = [];
   for (const entry of manifest.songs) {

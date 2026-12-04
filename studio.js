@@ -30,11 +30,20 @@ let arrangement, songPlaying = false, sceneIndex = 0, clipClipboard, activeScene
 const songControls = ['song-play', 'scene-add', 'scene-copy', 'scene-delete', 'scene-earlier',
   'scene-later', 'automation-set', 'automation-clear', 'song-export', 'song-import', 'scene-name', 'scene-bars', 'scene-repeats', 'clip-copy', 'clip-paste'];
 
+const transitionNames = Object.freeze({ roll: 'Drum rolls', breakdown: 'Breakdowns', breakout: 'Breakouts' });
+let arrangementBeforeAuto;
+const mutedTrackBit = 1 << 24;
+
 function validateSong(value) {
   if (value?.format !== 'slap-5-song' || value.version !== 1 || typeof value.name !== 'string' ||
       value.name.length > 80 || !Array.isArray(value.scenes) || !value.scenes.length || value.scenes.length > 16)
     throw new Error('Invalid SLAP-5 song.');
-  return { ...value, scenes: value.scenes.map(scene => {
+  const transitionTracks = value.transitionTracks ?? [];
+  if (!Array.isArray(transitionTracks) || transitionTracks.length > 3 ||
+      new Set(transitionTracks).size !== transitionTracks.length ||
+      transitionTracks.some(kind => !Object.hasOwn(transitionNames, kind)))
+    throw new Error('Invalid arrangement tracks.');
+  return { ...value, transitionTracks, scenes: value.scenes.map(scene => {
     if (typeof scene.name !== 'string' || scene.name.length > 80 ||
         !within(scene.bars, 1, 16) || !within(scene.repeats, 1, 16)) throw new Error('Invalid scene.');
     const automation = scene.automation ?? [];
@@ -43,7 +52,11 @@ function validateSong(value) {
           (point.level === undefined && point.pan === undefined) ||
           (point.level !== undefined && !within(point.level, 0, 255)) ||
           (point.pan !== undefined && !within(point.pan, 0, 255)))) throw new Error('Invalid mix automation.');
-    return { ...scene, automation, project: validateProject(scene.project) };
+    const transitionClips = scene.transitionClips ?? {};
+    if (!transitionClips || Array.isArray(transitionClips) || typeof transitionClips !== 'object' ||
+        Object.entries(transitionClips).some(([kind, state]) => !transitionTracks.includes(kind) || ![1, 2].includes(state)))
+      throw new Error('Invalid arrangement clip.');
+    return { ...scene, automation, transitionClips, project: validateProject(scene.project) };
   }) };
 }
 
@@ -92,6 +105,10 @@ function drawSong() {
   $('clip-undo').disabled = songPlaying || !sceneClipHistory.get(scene)?.length;
   $('clip-paste').disabled ||= !clipClipboard || clipClipboard.drum !== (track === 4);
   $('song-play').textContent = songPlaying ? 'Stop song' : 'Play song';
+  const locked = !!(playing || songPlaying || take || generation || nativeImport);
+  $('auto-song').disabled = locked;
+  $('auto-song-undo').disabled = locked || !arrangementBeforeAuto;
+  drawTransitions(locked);
   const grid = $('song-grid');
   grid.replaceChildren();
   const labels = ['Scene', 'Track 1', 'Track 2', 'Track 3', 'Track 4', 'Drums'];
@@ -174,7 +191,37 @@ function drawSong() {
         activateScene();
         if (column) $('looper').scrollIntoView({ block: 'start' });
       });
-      row.append(button);
+      if (!column) {
+        row.append(button);
+        return;
+      }
+      const cell = document.createElement('div');
+      cell.className = 'song-cell';
+      const mute = document.createElement('button');
+      mute.type = 'button';
+      mute.className = 'song-cell-mute';
+      const part = item.project.tracks[trackIndex];
+      const muted = !!(part.mix & (1 << 24));
+      mute.textContent = muted ? 'Unmute' : 'Mute';
+      mute.setAttribute('aria-label', `${labels[column]} mute in scene ${i + 1}`);
+      mute.setAttribute('aria-pressed', String(muted));
+      mute.disabled = playing || songPlaying || !!(take || generation || nativeImport);
+      cell.classList.toggle('muted', muted);
+      mute.addEventListener('click', () => {
+        if (playing || songPlaying || take || generation || nativeImport) return;
+        if (sceneIndex === i) {
+          rememberSceneClip(i, trackIndex, part);
+          edit(next => { next.tracks[trackIndex].mix ^= 1 << 24; });
+        } else {
+          rememberSceneClip(i, trackIndex, part);
+          part.mix ^= 1 << 24;
+          saveSong();
+          drawSong();
+        }
+        grid.querySelector(`[data-scene="${i}"][data-track="${trackIndex}"]`)?.nextElementSibling?.focus();
+      });
+      cell.append(button, mute);
+      row.append(cell);
     });
     grid.append(row);
     bar += item.bars * item.repeats;
@@ -283,11 +330,139 @@ $('clip-copy').onclick = () => {
   drawSong();
 };
 $('clip-paste').onclick = () => edit(next => { next.tracks[track] = structuredClone(clipClipboard.part); });
+function analyzeDrums(source) {
+  const part = source.tracks[4];
+  const length = patternLength(part.mix);
+  const hits = [];
+  eventLanes(part).forEach((events, row) => {
+    for (let step = 0; step < length; step++) {
+      if (!events[step]) continue;
+      const note = decodeNote(events[step]);
+      if (!note?.velocity) continue;
+      hits.push({ step, row, note });
+    }
+  });
+  const byRole = pitches => hits.filter(hit => pitches.includes(hit.note.pitch));
+  const loudest = group => group.reduce((a, b) => !a || b.note.velocity > a.note.velocity ? b : a, null);
+  return { length, hits, snare: loudest(byRole([38, 40, 39])), kick: loudest(byRole([36, 35])),
+    crash: loudest(byRole([49, 57])) };
+}
+
+function renderArrangementScene(scene, kinds) {
+  const project = structuredClone(scene.project);
+  const active = kind => kinds.includes(kind) && scene.transitionClips?.[kind] === 1;
+  const drums = analyzeDrums(project);
+  if (active('breakdown')) {
+    project.tracks[4].mix |= mutedTrackBit;
+    const bass = project.tracks.slice(0, 4).find(part =>
+      eventLanes(part).some(events => events.some(word => word && decodeNote(word)?.pitch < 48)));
+    if (bass) bass.mix |= mutedTrackBit;
+  }
+  if (!active('breakdown') && (active('roll') || active('breakout')) &&
+      !(project.tracks[4].mix & mutedTrackBit)) {
+    const part = project.tracks[4];
+    const rows = eventLanes(part);
+    if (active('roll') && drums.snare && drums.length >= 8) {
+      const { note, row } = drums.snare;
+      // The fill replaces only this snare lane in the closing beat of its loop.
+      for (let step = drums.length - 4; step < drums.length; step++) {
+        const velocity = Math.max(1, Math.min(127, note.velocity - (drums.length - step - 1) * 8));
+        rows[row][step] = encodeNote(note.pitch, velocity, Math.min(note.gate, 96), 100);
+        part.offsets[row][step] = 0;
+        part.modes[row][step] = 0;
+        part.durations[row][step] = 0;
+      }
+    }
+    if (active('breakout') && drums.crash) {
+      const { note, row } = drums.crash;
+      if (!rows[row][0]) rows[row][0] = encodeNote(note.pitch, note.velocity, note.gate, 100);
+    }
+  }
+  return { ...scene, project };
+}
+
+function drawTransitions(locked) {
+  const list = $('transition-grid');
+  const kinds = arrangement.transitionTracks ?? [];
+  const scene = arrangement.scenes[sceneIndex];
+  $('transition-add').disabled = locked || kinds.includes($('transition-kind').value);
+  list.replaceChildren(...kinds.map(kind => {
+    const row = document.createElement('div');
+    row.className = 'settings';
+    const title = document.createElement('strong');
+    title.textContent = transitionNames[kind];
+    const state = scene.transitionClips?.[kind];
+    const action = (label, run, disabled = false) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.disabled = locked || disabled;
+      button.onclick = () => { run(); saveSong(); drawSong(); };
+      return button;
+    };
+    row.append(title,
+      action(state ? 'Remove scene clip' : 'Add scene clip', () => {
+        scene.transitionClips ??= {};
+        if (state) delete scene.transitionClips[kind];
+        else scene.transitionClips[kind] = 1;
+      }),
+      action(state === 2 ? 'Unmute clip' : 'Mute clip', () => { scene.transitionClips[kind] = state === 2 ? 1 : 2; }, !state),
+      action('Remove track', () => {
+        arrangement.transitionTracks = kinds.filter(value => value !== kind);
+        for (const item of arrangement.scenes) if (item.transitionClips) delete item.transitionClips[kind];
+      }));
+    return row;
+  }));
+}
+
+$('transition-kind').onchange = () => drawSong();
+$('transition-add').onclick = () => {
+  if (!arrangement || playing || songPlaying || take || generation || nativeImport) return;
+  const kind = $('transition-kind').value;
+  arrangement.transitionTracks ??= [];
+  if (arrangement.transitionTracks.includes(kind)) return;
+  arrangement.transitionTracks.push(kind);
+  saveSong();
+  drawSong();
+};
+$('auto-song').onclick = () => {
+  if (!project || playing || songPlaying || take || generation || nativeImport) return;
+  const drums = analyzeDrums(project);
+  const bars = Math.max(1, ...project.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
+  const busyDrums = drums.hits.length >= drums.length;
+  const roll = !!drums.snare && drums.length >= 8;
+  const breakdown = !!drums.kick;
+  const breakout = !!drums.crash;
+  const sections = [
+    ['Intro', 1, breakdown ? 'breakdown' : null],
+    ['Groove', busyDrums ? 2 : 3, null],
+    ['Build', 1, roll ? 'roll' : null],
+    ['Breakdown', busyDrums ? 2 : 1, breakdown ? 'breakdown' : null],
+    ['Breakout', 2, breakout ? 'breakout' : null],
+    ['Return', 2, roll ? 'roll' : null],
+    ['Outro', 1, breakdown ? 'breakdown' : null],
+  ].filter((section, index) => drums.hits.length || index !== 3);
+  arrangementBeforeAuto = { song: structuredClone(arrangement), index: sceneIndex };
+  const tracks = [...new Set(sections.map(([, , kind]) => kind).filter(Boolean))];
+  arrangement = { ...arrangement, transitionTracks: tracks, scenes: sections.map(([name, repeats, kind]) => ({
+    name, bars: Math.min(16, bars), repeats, project: structuredClone(project), transitionClips: kind ? { [kind]: 1 } : {},
+  })) };
+  sceneIndex = 0;
+  activateScene();
+  $('status').textContent = 'Auto Song created an editable arrangement for browser playback.';
+};
+$('auto-song-undo').onclick = () => {
+  if (!arrangementBeforeAuto || playing || songPlaying || take || generation || nativeImport) return;
+  ({ song: arrangement, index: sceneIndex } = arrangementBeforeAuto);
+  arrangementBeforeAuto = undefined;
+  activateScene();
+};
+
 $('song-play').onclick = () => {
   if (songPlaying) { send('song-stop'); return; }
   if (playing || take || generation) return;
   songPlaying = true;
-  send('song-start', { song: { scenes: arrangement.scenes, index: sceneIndex, loop: $('song-loop').value } });
+  send('song-start', { song: { scenes: arrangement.scenes.map(scene => renderArrangementScene(scene, arrangement.transitionTracks ?? [])), index: sceneIndex, loop: $('song-loop').value } });
   draw();
 };
 $('song-export').onclick = () => {
@@ -813,17 +988,19 @@ connectNativeRestore({
   }
 });
 
-$('native-zip-device').addEventListener('click', async () => {
+async function readDeviceBank(complete) {
   if (readingSongs || probingFm1 || !verifiedOutput()) return;
   readingSongs = true;
   updateMidiProbe();
   try {
-    await readNativeBackups(() => songReader.read());
+    await readNativeBackups(() => songReader.read(), complete);
   } finally {
     readingSongs = false;
     updateMidiProbe();
   }
-});
+}
+$('native-zip-device').addEventListener('click', () => readDeviceBank(false));
+$('native-zip-all').addEventListener('click', () => readDeviceBank(true));
 
 function verifiedOutput() {
   return verifiedFm1 &&
@@ -843,6 +1020,7 @@ function updateMidiProbe() {
   $('connection-state').textContent = verifiedFm1 ? 'FM-1 connected · USB' : 'FM-1 disconnected';
   refreshNativeRestore();
   $('native-zip-device').disabled = probingFm1 || !verifiedFm1 || readingSongs;
+  $('native-zip-all').disabled = $('native-zip-device').disabled;
   updateFilterControls();
   $('midi-mix').disabled = probingFm1 || !verifiedFm1 || !!mixerRead;
   $('midi-read-mix').disabled = probingFm1 || !verifiedFm1?.mixerRead || !!mixerRead;
@@ -1009,12 +1187,12 @@ $('studio-mirror-toggle').addEventListener('click', () => {
   mirrorFrame = document.createElement('iframe');
   mirrorFrame.title = 'Live SLAP MIRROR hardware viewer';
   mirrorFrame.allow = 'fullscreen';
-  mirrorFrame.src = './mirror/?studio=1';
+  mirrorFrame.src = './mirror/?studio=1&screen=1';
   document.body.classList.add('studio-mirror-open');
   $('studio-mirror-panel').append(mirrorFrame);
   $('studio-mirror-fullscreen').disabled = !document.fullscreenEnabled;
   toggle.textContent = 'Close live mirror';
-  status.textContent = 'Use Remote Control on the FM-1 to enable the mirrored controls.';
+  status.textContent = 'Open Mirror controls to operate the remote panel.';
 });
 $('studio-mirror-fullscreen').addEventListener('click', async () => {
   try {
@@ -1427,8 +1605,14 @@ numberInput('hold-ms', 0, 190214, (p, value) => {
 function filterPatches() {
   const select = $('patch');
   const query = $('patch-search').value.trim().toLowerCase();
-  for (const option of select.options)
-    option.hidden = !option.selected && !option.text.toLowerCase().includes(query);
+  let count = 0;
+  for (const option of select.options) {
+    const match = query.startsWith('#') ? String(Number(option.value) + 1) === query.slice(1) :
+      option.text.toLowerCase().includes(query);
+    option.hidden = !option.selected && !match;
+    if (match) count++;
+  }
+  $('patch-count').textContent = `${count} / ${select.options.length} ${track === 4 ? 'kits' : 'patches'}`;
 }
 $('patch-search').addEventListener('input', filterPatches);
 $('patch').addEventListener('change', () => {

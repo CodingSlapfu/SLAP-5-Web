@@ -30,7 +30,7 @@ let displayedKit = false, displayedLegacy = -1;
 const songKey = 'slap-5-arrangement-v1';
 let arrangement, songPlaying = false, sceneIndex = -1, clipClipboard, activeScene = -1;
 const songControls = ['song-play', 'scene-add', 'scene-copy', 'scene-delete', 'scene-earlier',
-  'scene-later', 'automation-set', 'automation-clear', 'song-export', 'song-import', 'scene-name', 'scene-bars', 'scene-repeats', 'clip-copy', 'clip-paste'];
+  'scene-later', 'automation-set', 'automation-clear', 'song-export', 'song-export-midi', 'song-import', 'scene-name', 'scene-bars', 'scene-repeats', 'clip-copy', 'clip-paste'];
 
 const transitionNames = Object.freeze({ roll: 'Drum rolls', fill: 'Fills', build: 'Build ups', breakdown: 'Breakdowns', breakout: 'Breakouts', transition: 'Transitions' });
 const transitionLabels = Object.freeze({ roll: 'Roll', fill: 'Fill', build: 'Build', breakdown: 'Breakdown',
@@ -117,6 +117,7 @@ function drawSong() {
   const locked = !!(playing || songPlaying || take || generation || nativeImport);
   $('auto-song').disabled = locked;
   $('song-save').disabled = locked || !scene;
+  $('song-export-midi').disabled = locked || !scene;
   $('song-open-saved').disabled = locked;
   $('auto-song-undo').disabled = locked || !arrangementBeforeAuto;
   drawTransitions(locked);
@@ -552,13 +553,18 @@ function showArrangementBeat(index, downbeat, pulse = true) {
 }
 
 function receiveNativeSong(data) {
-  if (!nativeReply || data.at(-1) !== 0xf7 || data.length > 24) return;
+  if ((!nativeReply && !nativeSong?.notifications) || data.at(-1) !== 0xf7 || data.length > 24) return;
   const msg = unpack7(data.slice(1, -1));
   if (msg.length !== 14 || msg[0] !== 0 || msg[1] !== 0x59 || msg[2] !== 0x58 ||
       msg[3] !== 7 || msg[4] || msg[5]) return;
   const body = msg.slice(6, -1);
   if ((~body.reduce((sum, v) => sum + v, 0) & 255) !== msg.at(-1)) return;
-  if (body[0] === nativeReply.id && body[1] === nativeReply.op && body[2] === nativeReply.token)
+  if (body[1] === 7 && nativeSong?.notifications && body[2] === nativeSong.token) {
+    nativeSong.progress = { state: body[4], read: body[5] | body[6] << 8 };
+    nativeSong.wake?.();
+    return;
+  }
+  if (nativeReply && body[0] === nativeReply.id && body[1] === nativeReply.op && body[2] === nativeReply.token)
     nativeReply.finish(body);
 }
 
@@ -637,6 +643,12 @@ async function serveNativeSong(session) {
     session.prepared = true;
     await nativeSongRequest(session, 5, [slot, saved.bytes.length & 255, saved.bytes.length >>> 8,
       ...[0, 8, 16, 24].map(shift => crc >>> shift & 255), bpm, swing]);
+    try {
+      await nativeSongRequest(session, 6);
+      session.notifications = true;
+    } catch (error) {
+      if (verifiedOutput() !== session.output) throw error;
+    }
     let progress = { state: 1, read: 0 };
     while (!session.stop && progress.state <= 2) {
       while (!session.stop && progress.state <= 2 && cursor - progress.read < 8 && (session.loop || cursor < session.total)) {
@@ -647,8 +659,22 @@ async function serveNativeSong(session) {
       if (session.stop) break;
       if (progress.state === 1) progress = await nativeSongRequest(session, 3);
       else if (progress.state === 2) {
-        await new Promise(resolve => setTimeout(resolve, 22));
-        progress = await nativeSongRequest(session, 0);
+        if (!session.progress && !session.stop) {
+          await new Promise(resolve => {
+            const timer = setTimeout(wake, session.notifications ? 250 : 22);
+            function wake() {
+              clearTimeout(timer);
+              session.wake = null;
+              resolve();
+            }
+            session.wake = wake;
+          });
+        }
+        if (session.stop) break;
+        const notification = session.progress;
+        session.progress = null;
+        if (notification && notification.read >= progress.read) progress = notification;
+        else progress = await nativeSongRequest(session, 0);
       }
       const position = session.loop ? Math.max(0, progress.read - 1) % session.total : Math.max(0, progress.read - 1);
       const entry = session.scenes.find(item => position >= item.start && position < item.end);
@@ -688,7 +714,7 @@ function playBrowserSong() {
 }
 $('song-preview').onclick = playBrowserSong;
 $('song-play').onclick = () => {
-  if (nativeSong) { nativeSong.stop = true; return; }
+  if (nativeSong) { nativeSong.stop = true; nativeSong.wake?.(); return; }
   if (songPlaying) { send('song-stop'); return; }
   if (playing || take || generation || nativeImport || readingSongs || !arrangement?.scenes.length) return;
   const output = verifiedOutput();
@@ -720,6 +746,86 @@ $('song-play').onclick = () => {
   $('song-position').textContent = 'Checking saved FM-1 source · keep transport stopped';
   draw();
   void serveNativeSong(nativeSong);
+};
+function arrangementMidi(song) {
+  const ppq = 480, stepTicks = ppq / 4;
+  const events = [];
+  let position = 0, random = 1, previousBpm = 0;
+  function add(tick, order, bytes) { events.push({ tick, order, bytes }); }
+  for (const scene of song.scenes) {
+    const { project } = renderArrangementScene(scene, song.transitionTracks ?? []);
+    if (project.bpm !== previousBpm) {
+      const tempo = Math.round(60000000 / project.bpm);
+      add(position, 0, [0xff, 0x51, 3, tempo >>> 16, tempo >>> 8 & 255, tempo & 255]);
+      previousBpm = project.bpm;
+    }
+    const swing = Math.round(stepTicks * project.swing / 200);
+    const count = scene.bars * 16;
+    for (let repeat = 0; repeat < scene.repeats; repeat++) {
+      for (let step = 0; step < count; step++) {
+        const long = !(step & 1);
+        const width = stepTicks + (long ? swing : -swing);
+        const start = position + step * stepTicks + (long ? 0 : swing);
+        project.tracks.forEach((part, track) => {
+          if (part.mix & mutedTrackBit) return;
+          const channel = track === 4 ? 9 : track;
+          const index = step % patternLength(part.mix);
+          eventLanes(part).forEach((lane, row) => {
+            const note = decodeNote(lane[index]);
+            const mode = part.modes?.[row]?.[index] ?? 0;
+            if (!note.velocity || !note.probability || mode === 2) return;
+            random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+            if (random % 100 >= note.probability) return;
+            const offset = Math.floor(width * (part.offsets?.[row]?.[index] ?? 0) / 16);
+            const duration = part.durations?.[row]?.[index] ?? 0;
+            const gate = Math.max(1, duration
+              ? Math.round(duration * 128 * ppq * project.bpm / (44100 * 60))
+              : Math.floor(width * note.gate / 192));
+            const half = Math.floor(width / 2);
+            const ratchet = mode === 1 && offset + half < width;
+            const on = start + offset;
+            const length = ratchet ? Math.min(gate, half) : gate;
+            add(on, 2, [0x90 | channel, note.pitch, note.velocity]);
+            add(on + length, 1, [0x80 | channel, note.pitch, 0]);
+            if (ratchet) {
+              add(on + half, 2, [0x90 | channel, note.pitch, note.velocity]);
+              add(on + half + length, 1, [0x80 | channel, note.pitch, 0]);
+            }
+          });
+        });
+      }
+      position += count * stepTicks;
+    }
+  }
+  events.sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const track = [];
+  function delta(value) {
+    const bytes = [value & 127];
+    while (value >>>= 7) bytes.unshift((value & 127) | 128);
+    track.push(...bytes);
+  }
+  let last = 0;
+  for (const event of events) {
+    delta(event.tick - last);
+    track.push(...event.bytes);
+    last = event.tick;
+  }
+  delta(Math.max(0, position - last));
+  track.push(255, 47, 0);
+  const size = track.length;
+  return new Blob([Uint8Array.of(77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, ppq >>> 8, ppq & 255,
+    77, 84, 114, 107, size >>> 24, size >>> 16 & 255, size >>> 8 & 255, size & 255), Uint8Array.from(track)],
+    { type: 'audio/midi' });
+}
+
+$('song-export-midi').onclick = () => {
+  if (!arrangement?.scenes.length || songPlaying) return;
+  const file = URL.createObjectURL(arrangementMidi(arrangement));
+  const anchor = document.createElement('a');
+  anchor.href = file;
+  anchor.download = 'slap-5-song.mid';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(file), 2000);
 };
 $('song-export').onclick = () => {
   const file = URL.createObjectURL(new Blob([JSON.stringify(arrangement)], { type: 'application/json' }));

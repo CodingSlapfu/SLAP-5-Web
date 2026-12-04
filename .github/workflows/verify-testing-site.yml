@@ -2,7 +2,7 @@ name: Verify published TESTING site
 on:
   push:
     branches: [main]
-    paths: ['release.json', 'sound-names.json']
+    paths: ['release.json', 'sound-names.json', '.github/workflows/verify-testing-site.yml']
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,8 @@ jobs:
           live="$RUNNER_TEMP/slap-live"
           ready=0
           for i in $(seq 1 30); do
-            if curl -fsSL --max-time 8 "$base/release.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s release.json "$live"; then
+            if curl -fsSL --max-time 8 "$base/release.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s release.json "$live" &&
+                 curl -fsSL --max-time 8 "$base/sound-names.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s sound-names.json "$live"; then
               ready=1
               break
             fi

@@ -61,3 +61,6 @@
 .product-site footer{background:#030303;border-top:4px solid transparent;border-image:linear-gradient(90deg,var(--cyan),var(--violet),var(--orange),var(--yellow),var(--green)) 1;color:#d3d3dc}
 @media(max-width:720px){.product-site main>.copy,.product-site .chapters section{padding-left:.7rem}.product-site .stats{gap:8px}.product-site .hero-screen{box-shadow:0 0 15px #00d8ff24}}
 @media(forced-colors:active){.product-site header,.product-site footer{border-image:none}.product-site .hero-screen,.product-site .features article,.product-site .stats div{box-shadow:none}}
+
+/* Compact homepage visitor counter. */
+.product-site header .hit-counter{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:.68rem;line-height:1.25;letter-spacing:.03em;color:#aab5c5;border:1px solid #303948;border-radius:4px;padding:4px 7px;font-variant-numeric:tabular-nums;align-self:center}.hit-counter-label{font-size:.6rem;letter-spacing:.08em;color:#8995a7}.product-site header #hit-count{color:#51c8ff;font-weight:700}@media(max-width:720px){.product-site header .hit-counter{margin-left:auto}}

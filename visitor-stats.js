@@ -1,7 +1,13 @@
-/* SLAP-5: private aggregate visitor analytics; no tracking in firmware tools. */
+/* SLAP-5: aggregate analytics; no tracking in firmware tools.
+ * Reuse historical page keys after the public site migration.
+ * Display only the aggregate homepage count, not personal information.
+ */
 (function visitorStats(){
-  if(location.origin!=="https://codingslapfu.github.io"||!/^\/SLAP-5\/(?:index\.html|manual\.html)?$/.test(location.pathname))return;
+  if(location.origin!=="https://codingslapfu.github.io"||!/^\/SLAP-5(?:-Web)?\/(?:index\.html|manual\.html)?$/.test(location.pathname))return;
   const params=new URLSearchParams(location.search);
+  const counter=document.getElementById("hit-count");
+  const manual=location.pathname.endsWith("/manual.html");
+  const path=manual?"/SLAP-5/manual.html":"/SLAP-5/";
   try{
     if(params.get("stats")==="off"){
       localStorage.setItem("slap5-stats-opt-out","1");
@@ -19,5 +25,12 @@
   script.async=true;
   script.src="https://gc.zgo.at/count.js";
   script.dataset.goatcounter="https://slapfu.goatcounter.com/count";
+  script.dataset.goatcounterSettings=JSON.stringify({path:path});
   document.head.appendChild(script);
+  if(counter&&!manual){
+    fetch("https://slapfu.goatcounter.com/counter/"+encodeURIComponent(path)+".json",{credentials:"omit",referrerPolicy:"no-referrer"})
+      .then(response=>{if(!response.ok)throw Error("counter unavailable");return response.json();})
+      .then(data=>{const value=String(data.count??"");if(!/^\d[\d, .]*$/.test(value))throw Error("invalid count");counter.textContent=value;})
+      .catch(()=>{counter.title="Visitor count unavailable";});
+  }
 })();

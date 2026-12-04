@@ -180,3 +180,9 @@ body { background: #000; }
 .slap-studio .song-parts [data-parts="empty"] { border-style: dashed; border-color: #474c55; background: transparent; color: #c6cbd1; }
 .slap-studio .song-parts [data-parts="active"] { color: #ffe0a7; background: #352616; }
 .slap-studio .song-parts [data-parts="muted"] { color: #e4e9ed; background: #191d24; border-color: #474c55; }
+
+.slap-studio #song-grid .scene-playing {
+  outline: 1px solid #77849a;
+  outline-offset: -1px;
+  border-radius: .2rem;
+}

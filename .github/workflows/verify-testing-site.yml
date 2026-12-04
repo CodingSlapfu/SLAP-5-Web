@@ -25,12 +25,15 @@ jobs:
           done
           test "$ready" = 1
           version=$(jq -r .version release.json)
-          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.css studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs native-song-reader.mjs flash-release.mjs flash-transport.mjs "SHA256SUMS-$version"; do
+          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.css studio.js project.mjs emulator/app.wasm emulator/app_worklet.js studio-engine/app.wasm studio-engine/app_worklet.js mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs native-song-reader.mjs flash-release.mjs flash-transport.mjs "SHA256SUMS-$version"; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"
           done
           sha256sum -c "SHA256SUMS-$version"
+          for file in index.html flash.html manual.html; do
+            grep -q 'title="Experimental" aria-label="Studio (Experimental)"' "$file"
+          done
           node --experimental-global-webcrypto --input-type=module <<'JS'
           import fs from 'node:fs/promises';
           import { validateRelease, verifyPackage } from './flash-release.mjs';

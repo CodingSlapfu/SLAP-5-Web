@@ -116,6 +116,8 @@ function drawSong() {
   $('song-preview').disabled = !scene || !!(playing || songPlaying || take || generation || nativeImport);
   const locked = !!(playing || songPlaying || take || generation || nativeImport);
   $('auto-song').disabled = locked;
+  $('song-save').disabled = locked || !scene;
+  $('song-open-saved').disabled = locked;
   $('auto-song-undo').disabled = locked || !arrangementBeforeAuto;
   drawTransitions(locked);
   const grid = $('song-grid');
@@ -142,6 +144,8 @@ function drawSong() {
   arrangement.scenes.forEach((item, i) => {
     const row = document.createElement('div');
     row.className = 'song-row';
+    row.dataset.arrangementScene = i;
+    row.classList.toggle('scene-playing', activeScene === i);
     labels.forEach((_, column) => {
       if (column > 5) {
         const clips = Object.entries(item.transitionClips ?? {});
@@ -259,7 +263,7 @@ function drawSong() {
         } else {
           rememberSceneClip(i, trackIndex, part);
           part.mix ^= 1 << 24;
-          saveSong();
+
           drawSong();
         }
         grid.querySelector(`[data-scene="${i}"][data-track="${trackIndex}"]`)?.nextElementSibling?.focus();
@@ -277,7 +281,7 @@ function drawSong() {
 function activateScene() {
   const scene = arrangement.scenes[sceneIndex];
   if (scene) project = structuredClone(scene.project);
-  saveSong();
+
   stateBefore = [];
   stateAfter = [];
   step = lane = 0;
@@ -299,7 +303,7 @@ function setMixAutomation(clear) {
     if (within(pan, -100, 100)) point.pan = 128 + Math.round(pan * (pan < 0 ? 128 : 127) / 100);
     scene.automation.push(point);
   }
-  saveSong();
+
   $('status').textContent = `${clear ? 'Cleared' : 'Saved'} automation · Track ${track + 1}, bar ${bar + 1}`;
 }
 $('automation-set').onclick = () => setMixAutomation(false);
@@ -332,7 +336,7 @@ function changeScenes(action) {
 $('song-name').addEventListener('change', () => {
   if (!arrangement) return;
   arrangement.name = $('song-name').value;
-  saveSong();
+
 });
 for (const [id, field] of [['scene-name', 'name'], ['scene-bars', 'bars'], ['scene-repeats', 'repeats']]) {
   $(id).addEventListener('change', () => {
@@ -344,7 +348,7 @@ for (const [id, field] of [['scene-name', 'name'], ['scene-bars', 'bars'], ['sce
       scene[field] = value;
       if (field === 'bars') scene.automation = (scene.automation ?? []).filter(point => point.bar < value);
     }
-    saveSong();
+
     drawSong();
   });
 }
@@ -456,7 +460,7 @@ function drawTransitions(locked) {
       button.type = 'button';
       button.textContent = label;
       button.disabled = locked;
-      button.onclick = () => { run(); saveSong(); drawSong(); };
+      button.onclick = () => { run(); drawSong(); };
       return button;
     };
     row.append(title,
@@ -466,7 +470,20 @@ function drawTransitions(locked) {
   }));
 }
 
-$('song-save').onclick = () => { if (arrangement) saveSong(); };
+$('song-save').onclick = () => {
+  if (arrangement?.scenes.length && !songPlaying) saveSong();
+};
+$('song-open-saved').onclick = () => {
+  if (playing || songPlaying || take || generation || nativeImport) return;
+  try {
+    const saved = localStorage.getItem(songKey);
+    if (!saved) throw new Error('No saved Studio arrangement.');
+    if (arrangement.scenes.length && !confirm('Open your saved arrangement and replace the current unsaved session?')) return;
+    arrangement = validateSong(JSON.parse(saved));
+    sceneIndex = arrangement.scenes.length ? 0 : -1;
+    activateScene();
+  } catch (error) { $('status').textContent = error.message; }
+};
 $('transition-kind').onchange = () => drawSong();
 $('transition-add').onclick = () => {
   const scene = arrangement?.scenes[sceneIndex];
@@ -478,7 +495,7 @@ $('transition-add').onclick = () => {
   scene.transitionClips ??= {};
   if (scene.transitionClips[kind]) return;
   scene.transitionClips[kind] = 1;
-  saveSong();
+
   drawSong();
 };
 $('auto-song').onclick = () => {
@@ -516,6 +533,23 @@ $('auto-song-undo').onclick = () => {
 };
 
 let nativeSong, nativeReply, nativeRequestId = 0;
+let pulseAnimation;
+
+function showArrangementBeat(index, downbeat, pulse = true) {
+  if (activeScene !== index) {
+    $('song-grid').querySelector('.scene-playing')?.classList.remove('scene-playing');
+    activeScene = index;
+  }
+  const row = $('song-grid').querySelector(`[data-arrangement-scene="${index}"]`);
+  if (!row) return;
+  row.classList.add('scene-playing');
+  if (!pulse || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  pulseAnimation?.cancel();
+  pulseAnimation = row.animate([
+    { outlineColor: downbeat ? '#fff2ad' : '#ffe15b', outlineWidth: '3px' },
+    { outlineColor: '#77849a', outlineWidth: '1px' },
+  ], { duration: 135, easing: 'ease-out' });
+}
 
 function receiveNativeSong(data) {
   if (!nativeReply || data.at(-1) !== 0xf7 || data.length > 24) return;
@@ -535,7 +569,18 @@ function nativeSongRequest(session, op, args = []) {
   const body = [id, op, session.token, ...args];
   const check = ~body.reduce((sum, v) => sum + v, 0) & 255;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(null), 450);
+    const packet = [0xf0, ...pack7([0, 0x59, 0x58, body.length & 255, body.length >>> 8, 0, ...body, check]), 0xf7];
+    const retryable = op === 0 || op === 2 || op === 4;
+    let attempts = 0, timer;
+    function transmit() {
+      if (verifiedOutput() !== session.output) { finish(null); return; }
+      attempts++;
+      timer = setTimeout(() => {
+        if (retryable && attempts < 3 && (!session.stop || op === 4)) transmit();
+        else finish(null);
+      }, retryable ? 140 : 500);
+      try { session.output.send(packet); } catch { finish(null); }
+    }
     function finish(reply) {
       clearTimeout(timer);
       nativeReply = null;
@@ -553,9 +598,7 @@ function nativeSongRequest(session, op, args = []) {
       else resolve({ state: reply[4], read: reply[5] | reply[6] << 8 });
     }
     nativeReply = { id, op, token: session.token, finish };
-    try {
-      session.output.send([0xf0, ...pack7([0, 0x59, 0x58, body.length & 255, body.length >>> 8, 0, ...body, check]), 0xf7]);
-    } catch { finish(null); }
+    transmit();
   });
 }
 
@@ -572,9 +615,9 @@ function nativeStep(session, absolute) {
     eventLanes(part).forEach((lane, row) => {
       const note = decodeNote(lane[index]);
       if (!note.velocity || !note.probability) return;
-      const ticks = part.durations[row][index];
+      const ticks = part.durations?.[row]?.[index] ?? 0;
       words.push(track, note.pitch, note.velocity, note.gate, Math.min(100, note.probability),
-        part.offsets[row][index] | part.modes[row][index] << 4, ticks & 255, ticks >>> 8);
+        (part.offsets?.[row]?.[index] ?? 0) | (part.modes?.[row]?.[index] ?? 0) << 4, ticks & 255, ticks >>> 8);
     });
   });
   return [absolute & 255, absolute >>> 8 & 255, flags, words.length / 8, ...words];
@@ -596,34 +639,40 @@ async function serveNativeSong(session) {
       ...[0, 8, 16, 24].map(shift => crc >>> shift & 255), bpm, swing]);
     let progress = { state: 1, read: 0 };
     while (!session.stop && progress.state <= 2) {
-      const consumed = progress.read;
-      while (!session.stop && cursor - consumed < 8 && (session.loop || cursor < session.total)) {
+      while (!session.stop && progress.state <= 2 && cursor - progress.read < 8 && (session.loop || cursor < session.total)) {
         // Keep the 16-bit firmware sequence space unambiguous.
         if (cursor >= 65520) throw new Error('Native session reached its step limit. Restart playback.');
-        await nativeSongRequest(session, 2, nativeStep(session, cursor++));
+        progress = await nativeSongRequest(session, 2, nativeStep(session, cursor++));
       }
       if (session.stop) break;
       if (progress.state === 1) progress = await nativeSongRequest(session, 3);
-      else {
-        await new Promise(resolve => setTimeout(resolve, 50));
+      else if (progress.state === 2) {
+        await new Promise(resolve => setTimeout(resolve, 22));
         progress = await nativeSongRequest(session, 0);
       }
       const position = session.loop ? Math.max(0, progress.read - 1) % session.total : Math.max(0, progress.read - 1);
       const entry = session.scenes.find(item => position >= item.start && position < item.end);
-      if (entry && activeScene !== entry.index) {
-        activeScene = entry.index;
-        $('song-position').textContent = `FM-1 playing scene ${entry.index + 1}`;
-        drawSong();
+      if (entry && progress.read && progress.state === 2) {
+        const local = position - entry.start;
+        const beat = Math.floor((progress.read - 1) / 4);
+        if (activeScene !== entry.index)
+          $('song-position').textContent = `FM-1 playing scene ${entry.index + 1}`;
+        if (session.beat !== beat || activeScene !== entry.index) {
+          showArrangementBeat(entry.index, local % 16 < 4);
+          session.beat = beat;
+        }
       }
     }
     if (progress.state === 4) throw new Error('Native queue underrun. Playback stopped on the FM-1.');
-    $('song-position').textContent = 'FM-1 arrangement stopped';
+    const reason = { 5: 'FM-1 transport stopped', 6: 'FM-1 disconnected', 7: 'FM-1 recording interrupted playback' };
+    $('song-position').textContent = reason[progress.state] ?? 'FM-1 arrangement stopped';
   } catch (error) {
     $('song-position').textContent = error.message;
   } finally {
     if (session.prepared) {
       try { await nativeSongRequest(session, 4); } catch {}
     }
+    pulseAnimation?.cancel();
     nativeSong = null;
     songPlaying = false;
     activeScene = -1;
@@ -724,7 +773,7 @@ function sync({ filtersOnly = false } = {}) {
   const scene = arrangement?.scenes[sceneIndex];
   if (scene) {
     scene.project = structuredClone(project);
-    saveSong();
+
   }
   if (filtersOnly) send('performance-filters', { mixer: project.mixer });
   else send('project', { project });
@@ -1898,13 +1947,18 @@ $('start').addEventListener('click', async () => {
         });
         return;
       }
+      if (data.type === 'song-beat') {
+        if (songPlaying && !nativeSong) showArrangementBeat(data.scene, data.downbeat);
+        return;
+      }
       if (data.type === 'song-position') {
-        activeScene = data.scene;
+        showArrangementBeat(data.scene, true, false);
         $('song-position').textContent = `${arrangement.scenes[data.scene].name} · Bar ${data.bar + 1} · Repeat ${data.repeat + 1}`;
         draw();
         return;
       }
       if (data.type === 'song-stopped') {
+        pulseAnimation?.cancel();
         songPlaying = false;
         activeScene = -1;
         $('song-position').textContent = 'Song stopped';
@@ -1918,7 +1972,7 @@ $('start').addEventListener('click', async () => {
         rememberSceneClip(data.scene, data.track, scene.project.tracks[data.track]);
         scene.project.tracks[data.track] = data.part;
         if (data.scene === sceneIndex) project = structuredClone(scene.project);
-        saveSong();
+
         $('take').textContent = 'Record track';
         $('quick-take').textContent = 'Quick REC';
         $('take-state').textContent = `Take captured · ${scene.name}`;
@@ -1970,7 +2024,7 @@ $('start').addEventListener('click', async () => {
           part.modes = part.modes.map(lane => lane.map((mode, step) => step < length ? 0 : mode));
           if (data.scene === sceneIndex) project = structuredClone(scene.project);
           generation = undefined;
-          saveSong();
+
           $('status').textContent = `Drum pattern applied · ${scene.name}`;
           draw();
           return;
@@ -2040,10 +2094,7 @@ $('start').addEventListener('click', async () => {
       drumKits = data.kitNames;
       const initial = { format: 'slap-5-song', version: 1, name: 'Untitled song',
         scenes: [] };
-      try {
-        const saved = localStorage.getItem(songKey);
-        arrangement = saved ? validateSong(JSON.parse(saved)) : initial;
-      } catch { arrangement = initial; }
+      arrangement = initial;
       sceneIndex = arrangement.scenes.length ? 0 : -1;
       if (sceneIndex >= 0) project = structuredClone(arrangement.scenes[sceneIndex].project);
       send('project', { project });

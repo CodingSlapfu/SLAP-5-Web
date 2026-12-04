@@ -112,11 +112,12 @@ globalThis.fm1App = {
           song.remaining = song.barSamples * scene.bars;
           song.samples = 0;
           song.lastBar = -1;
+          song.lastBeat = -1;
         }
       }
       const active = this.song;
       const count = Math.min(frames - written, active ?
-        Math.min(active.remaining, active.barSamples - active.samples % active.barSamples) : frames);
+        Math.min(active.remaining, active.barSamples / 4 - active.samples % (active.barSamples / 4)) : frames);
       if (active) {
         const bar = Math.floor(active.samples / active.barSamples);
         if (bar !== active.lastBar) {
@@ -126,6 +127,11 @@ globalThis.fm1App = {
             ex.studio_automate_mix(point.track, point.level ?? 256, point.pan ?? 256);
           }
           port.postMessage({ type: 'song-position', scene: active.index, repeat: active.repeat, bar });
+        }
+        const beat = Math.floor(active.samples / (active.barSamples / 4));
+        if (beat !== active.lastBeat) {
+          active.lastBeat = beat;
+          port.postMessage({ type: 'song-beat', scene: active.index, downbeat: beat % 4 === 0 });
         }
         active.samples += count;
         active.remaining -= count;

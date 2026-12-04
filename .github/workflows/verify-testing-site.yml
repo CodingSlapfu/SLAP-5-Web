@@ -25,11 +25,19 @@ jobs:
           done
           test "$ready" = 1
           version=$(jq -r .version release.json)
-          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs; do
+          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.css studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs native-song-reader.mjs flash-release.mjs flash-transport.mjs "SHA256SUMS-$version"; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"
           done
+          sha256sum -c "SHA256SUMS-$version"
+          node --experimental-global-webcrypto --input-type=module <<'JS'
+          import fs from 'node:fs/promises';
+          import { validateRelease, verifyPackage } from './flash-release.mjs';
+          const release = validateRelease(JSON.parse(await fs.readFile('release.json', 'utf8')));
+          await verifyPackage(release, new Uint8Array(await fs.readFile(release.file)));
+          console.log(`Verified firmware identity ${release.product} and SHA-256 ${release.sha256}`);
+          JS
       - name: Verify ordered patch and drum metadata
         run: jq -e '(.patches | length) == 596 and (.kits | length) == 81 and .patches[136] == "AMBR FOG"' sound-names.json
       - name: Check the counter display and tracking guards

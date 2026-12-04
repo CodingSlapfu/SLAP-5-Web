@@ -52,16 +52,15 @@
       <div class="song-actions">
         <button id="song-save" type="button">Save</button>
         <button id="song-export" disabled>Export song</button>
-        <button id="song-add-track" type="button">+ Add track</button>
+        <label class="import">Import song<input id="song-import" type="file" accept=".json,application/json" disabled></label>
       </div>
       <details id="transition-controls">
-        <summary>Arrangement tracks</summary>
-        <label class="import">Import song<input id="song-import" type="file" accept=".json,application/json" disabled></label>
+        <summary>Scene parts</summary>
         <div class="settings">
           <label>Type <select id="transition-kind">
             <option value="roll">Drum rolls</option><option value="fill">Fills</option><option value="build">Build ups</option><option value="breakdown">Breakdowns</option><option value="breakout">Breakouts</option><option value="transition">Transitions</option>
           </select></label>
-          <button id="transition-add" type="button">Add track</button>
+          <button id="transition-add" type="button">Add part</button>
         </div>
         <div id="transition-grid" aria-label="Arrangement clips"></div>
       </details>

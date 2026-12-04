@@ -10,6 +10,7 @@ const writeScene = document.getElementById('native-write-scene');
 const destination = document.getElementById('native-write-slot');
 const save = document.getElementById('native-zip-save');
 const status = document.getElementById('native-zip-status');
+const loopList = document.getElementById('native-loop-list');
 
 let archive = [];
 const equalBytes = (a, b) => a?.length === b.length && b.every((byte, i) => a[i] === byte);
@@ -22,6 +23,25 @@ function setArchive(songs) {
     .map(song => new Option(`Slot ${song.slot}`, String(song.slot)));
   slots.replaceChildren(new Option('All slots', 'all'), ...options);
   archive = songs;
+  loopList.replaceChildren(...songs.slice().sort((a, b) => a.slot - b.slot).map(song => {
+    const card = document.createElement('div');
+    card.className = 'native-loop';
+    const title = document.createElement('strong');
+    title.textContent = `FM-1 Slot ${song.slot}`;
+    const action = (label, button) => {
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.textContent = label;
+      trigger.addEventListener('click', () => {
+        slots.value = String(song.slot);
+        setBusy(busy);
+        button.click();
+      });
+      return trigger;
+    };
+    card.append(title, action('Open copy', editSong), action('Add as scene', appendSong));
+    return card;
+  }));
   status.textContent = songs.length ? `Verified ${songs.length} native ${songs.length === 1 ? 'slot' : 'slots'}.`
     : 'No saved song slots on this FM-1.';
 }
@@ -48,6 +68,7 @@ let restoreAvailable = () => false;
 function setBusy(value) {
   busy = value;
   input.disabled = value;
+  for (const button of loopList.querySelectorAll('button')) button.disabled = value;
   slots.disabled = value || !archive.length;
   save.disabled = value || !archive.length;
   editSong.disabled = value || slots.value === 'all' || !archive.length;

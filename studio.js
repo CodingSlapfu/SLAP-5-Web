@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* Copyright (C) 2026 Ziao */
-import { advancedSynth, decodeNote, drumNotes, encodeNote, eventLanes, fxLimit, fxPanels, legacyDrumKits, modernSynth, patternLength, validateProject, withPatternLength, within } from './project.mjs';
+import { advancedSynth, decodeNote, drumNotes, encodeNote, eventLanes, fxLimit, fxPanels, legacyDrumKits, legacyFactoryPatches, modernSynth, patternLength, validateProject, withPatternLength, within } from './project.mjs';
 
 import { Updater } from './protocol/fm1ota.js';
 import { connectNativeRestore, connectNativeSongEditor, readNativeBackups, refreshNativeRestore } from './native-song-backups.mjs';
@@ -883,7 +883,10 @@ function attachMidiInputs() {
             filterRead.finish(true);
           }
         } else if (filterRead.command === 104) {
+          if (pitch === 119 && velocity === 1) filterRead.expandedBank = true;
           if (pitch === 105 || pitch === 106) filterRead.program = velocity + (pitch - 105) * 128;
+          else if (pitch >= 114 && pitch <= 116 && filterRead.expandedBank)
+            filterRead.program = velocity + (pitch - 112) * 128;
           if (pitch === 104 && velocity === 127) filterRead.finish(filterRead.program !== undefined);
         } else {
           if (pitch === 74) filterRead.cutoff = velocity;
@@ -954,7 +957,11 @@ $('connect-fm1').addEventListener('click', async () => {
     await probeFm1();
     if (!verifiedOutput()) throw new Error($('status').textContent || 'FM-1 did not answer.');
     $('connect-status').textContent = 'FM-1 verified. Stop hardware playback and enable SONG BACKUP to read saved loops.';
-    $('my-loops').scrollIntoView({ block: 'start' });
+    document.body.classList.add('studio-connected');
+    const advanced = $('studio-advanced');
+    advanced.open = false;
+    if (!mirrorFrame) $('studio-mirror-toggle').click();
+    $('studio-performance').scrollIntoView({ block: 'start' });
   } catch (error) {
     $('connect-status').textContent = error.message;
   } finally {
@@ -1007,7 +1014,7 @@ $('studio-mirror-toggle').addEventListener('click', () => {
   $('studio-mirror-panel').append(mirrorFrame);
   $('studio-mirror-fullscreen').disabled = !document.fullscreenEnabled;
   toggle.textContent = 'Close live mirror';
-  status.textContent = 'Using the same FM-1 connection as the Studio mixer.';
+  status.textContent = 'Use Remote Control on the FM-1 to enable the mirrored controls.';
 });
 $('studio-mirror-fullscreen').addEventListener('click', async () => {
   try {
@@ -1153,7 +1160,12 @@ function liveProgram(apply) {
       return;
     }
     try {
-      output.send([channel, 105 + (patch >>> 7), patch & 127]);
+      const page = patch >>> 7;
+      if (patch >= legacyFactoryPatches && index < 4 && !result.expandedBank) {
+        $('status').textContent = 'This Signature preset requires matching FM-1 firmware.';
+        return;
+      }
+      output.send([channel, (page < 2 ? 105 : 112) + page, patch & 127]);
     } catch {
       $('status').textContent = 'FM-1 patch or kit send interrupted.';
       return;
@@ -1492,6 +1504,7 @@ $('import').addEventListener('change', async () => {
 $('start').addEventListener('click', async () => {
   $('studio-workspace').hidden = false;
   document.querySelector('.studio-workspaces').hidden = false;
+  if (!verifiedOutput()) $('studio-advanced').open = true;
   $('start').disabled = true;
   try {
     context = new AudioContext({ sampleRate: 44100 });

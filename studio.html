@@ -22,43 +22,12 @@
       <p id="connect-status" role="status"></p>
     </section>
     <nav class="studio-workspaces" aria-label="Workspaces" hidden>
-      <a href="#my-loops">My Loops</a><a href="#looper">Looper</a><a href="#sound-edit">Sound &amp; Drums</a><a href="#song-mode">Song Mode</a><a href="#studio-output">Save &amp; Export</a>
+      <a href="#mirror-title">FM-1</a><a href="#song-mode">Song Mode</a><a href="#my-loops">Saved loops</a>
     </nav>
     <div id="studio-workspace" hidden>
-    <section id="studio-output" aria-label="Transport and export" class="toolbar">
-      <span>Playback · Browser FM-1 engine</span>
-      <button id="play" disabled>Play</button>
-      <label>BPM<input id="bpm" type="number" min="40" max="240" value="112"></label>
-      <label>Swing<input id="swing" type="number" min="0" max="70" value="0"></label>
-      <label>Metronome<select id="metro"><option value="0">Off</option><option value="1">Rec</option><option value="2">On</option></select></label>
-      <button id="undo" disabled>Undo</button>
-      <button id="redo" disabled>Redo</button>
-      <button id="export" disabled>Export</button>
-      <label class="import">Import<input id="import" type="file" accept=".json,application/json" disabled></label>
-    </section>
-    <section id="my-loops" class="copy editor" aria-labelledby="native-zip-title">
-      <h2 id="native-zip-title">My Loops</h2>
-      <p>Open a native song ZIP or read saved slots from a verified FM-1. On the device, stop playback and enable Settings → SLAP STUDIO → SONG BACKUP. To restore, turn off Remote Control and arm the same slot on the FM-1.</p>
-      <div class="settings">
-        <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
-        <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
-        <label>Slots <select id="native-zip-slots" disabled><option value="all">All slots</option></select></label>
-        <button id="native-zip-edit" type="button" disabled>Edit selected slot</button>
-        <button id="native-zip-append" type="button" disabled>Add slot as scene</button>
-        <button id="native-zip-restore" type="button" disabled>Restore selected slot to FM-1</button>
-        <button id="native-zip-save" type="button" disabled>Download ZIP</button>
-      </div>
-      <div class="settings">
-        <label>Destination slot <select id="native-write-slot"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
-        <button id="native-write-scene" type="button" disabled>Write current scene to FM-1</button>
-      </div>
-      <p>Writes the active scene’s native pattern and sound settings. Song Mode arrangements and automation stay in Studio.</p>
-      <p id="native-zip-status" role="status"></p>
-    </section>
-    <script type="module" src="native-song-backups.mjs"></script>
-    <details class="copy editor" aria-labelledby="mirror-title">
+    <div id="studio-performance">
+    <details class="copy editor" aria-labelledby="mirror-title" open>
       <summary id="mirror-title">Live FM-1 screen</summary>
-      <p>Verify a mirror-enabled FM-1 using Studio’s USB connection. The screen and mixer share that connection.</p>
       <button id="studio-mirror-toggle" type="button">Open live mirror</button>
       <button id="studio-mirror-fullscreen" type="button" disabled>Fullscreen mirror</button>
       <p id="studio-mirror-status" role="status"></p>
@@ -66,7 +35,7 @@
     </details>
     <section id="song-mode" class="editor song" aria-labelledby="song-title">
       <div class="editor-head">
-        <div><p>ARRANGEMENT</p><h2 id="song-title">Song Mode</h2></div>
+        <h2 id="song-title">Song Mode</h2>
         <label>Song name<input id="song-name" value="Untitled song" maxlength="80"></label>
       </div>
       <div class="settings">
@@ -99,6 +68,46 @@
         <button id="automation-clear" type="button">Clear point</button>
       </div>
     </section>
+    </div>
+    <section id="my-loops" class="copy editor" aria-labelledby="native-zip-title">
+      <h2 id="native-zip-title">My Loops</h2>
+      <p>Stop playback and enable Song Backup in FM-1 Settings → SLAP STUDIO to read saved loops.</p>
+      <div id="native-loop-list" aria-label="Saved loops"></div>
+      <p id="native-zip-status" role="status"></p>
+      <div class="settings">
+        <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
+        <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
+      </div>
+      <details class="native-transfer" open>
+      <summary>Backup and transfer</summary>
+      <div class="settings">
+        <label>Slots <select id="native-zip-slots" disabled><option value="all">All slots</option></select></label>
+        <button id="native-zip-edit" type="button" disabled>Edit selected slot</button>
+        <button id="native-zip-append" type="button" disabled>Add slot as scene</button>
+        <button id="native-zip-restore" type="button" disabled>Restore selected slot to FM-1</button>
+        <button id="native-zip-save" type="button" disabled>Download ZIP</button>
+      </div>
+      <div class="settings">
+        <label>Destination slot <select id="native-write-slot"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+        <button id="native-write-scene" type="button" disabled>Write current scene to FM-1</button>
+      </div>
+      <p>Writes the active scene’s native pattern and sound settings. Song Mode arrangements and automation stay in Studio.</p>
+      </details>
+    </section>
+    <details id="studio-advanced" open>
+      <summary>Offline editing and MIDI settings</summary>
+    <section id="studio-output" aria-label="Transport and export" class="toolbar">
+      <span>Playback · Browser FM-1 engine</span>
+      <button id="play" disabled>Play</button>
+      <label>BPM<input id="bpm" type="number" min="40" max="240" value="112"></label>
+      <label>Swing<input id="swing" type="number" min="0" max="70" value="0"></label>
+      <label>Metronome<select id="metro"><option value="0">Off</option><option value="1">Rec</option><option value="2">On</option></select></label>
+      <button id="undo" disabled>Undo</button>
+      <button id="redo" disabled>Redo</button>
+      <button id="export" disabled>Export</button>
+      <label class="import">Import<input id="import" type="file" accept=".json,application/json" disabled></label>
+    </section>
+    <script type="module" src="native-song-backups.mjs"></script>
     <details id="studio-mixer" class="editor song">
       <summary>Mixer</summary>
       <div class="settings">
@@ -192,6 +201,7 @@
         <button id="clear" disabled>Delete note</button>
       </div>
     </section>
+    </details>
     </div>
     <p id="status" role="status" aria-live="polite"></p>
   </main>

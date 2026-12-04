@@ -4,7 +4,8 @@ export const within = (v, min, max) => Number.isInteger(v) && v >= min && v <= m
 export const maxSteps = 512;
 export const legacyDrumKits = 56;
 export const primaryDrumKits = 25;
-export const factoryPatches = 136;
+export const legacyFactoryPatches = 136;
+export const factoryPatches = legacyFactoryPatches + 460;
 export const modernSynth = 1 << 27;
 export const advancedSynth = 1 << 28;
 export const patternLength = mix => (mix & 255) | (mix >>> 17 & 768);

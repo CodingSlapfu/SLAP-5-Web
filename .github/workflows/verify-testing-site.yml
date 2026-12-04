@@ -24,8 +24,44 @@ jobs:
           done
           test "$ready" = 1
           version=$(jq -r .version release.json)
-          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js emulator/app.wasm mirror/index.html; do
+          for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.js project.mjs emulator/app.wasm studio-engine/app.wasm mirror/index.html visitor-stats.js; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"
           done
+      - name: Check the counter display and tracking guards
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import vm from 'node:vm';
+          const source = fs.readFileSync('visitor-stats.js', 'utf8');
+          async function verify({ search = '', fail = false, privacy = false, embedded = false } = {}) {
+            const counter = { textContent: '—' };
+            let requests = 0, scripts = 0;
+            const self = {};
+            vm.runInNewContext(source, {
+              location: { origin: 'https://codingslapfu.github.io', pathname: '/SLAP-5-Web/', search },
+              URLSearchParams,
+              navigator: { userAgent: 'Firefox', doNotTrack: privacy ? '1' : '0' },
+              window: { top: embedded ? {} : self, self },
+              localStorage: { getItem: () => null },
+              document: {
+                getElementById: () => counter,
+                createElement: () => ({ dataset: {} }),
+                head: { appendChild: () => { scripts++; } },
+              },
+              fetch: async (url, options) => {
+                assert.ok(url.endsWith('/counter/%2FSLAP-5%2F.json'));
+                assert.equal(options.credentials, 'omit');
+                requests++;
+                return { ok: !fail, json: async () => ({ count: '123' }) };
+              },
+            });
+            await new Promise(resolve => setImmediate(resolve));
+            return { text: counter.textContent, requests, scripts };
+          }
+          assert.deepEqual(await verify({ embedded: true }), { text: '123', requests: 1, scripts: 0 });
+          assert.deepEqual(await verify({ search: '?verify=1', fail: true }), { text: 'Unavailable', requests: 1, scripts: 0 });
+          assert.deepEqual(await verify({ privacy: true }), { text: '—', requests: 0, scripts: 0 });
+          JS

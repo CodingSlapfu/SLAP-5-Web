@@ -230,7 +230,7 @@ function createMirror(on = {}) {
       seq = (b[4] + 1) & 255;
     }
     if (cmd === MR_RECT) {
-      if (!rect(b)) { stats.bad++; on.gap?.(); }
+      if (!rect(b)) { stats.bad++; on.gap?.(); return; }
       stats.rects++;
       on.rect?.(b[0], b[1], b[2], b[3]);
     } else if (cmd === MR_FILL && n >= 7) {
@@ -523,17 +523,30 @@ function showInput(s) {
 const big = document.getElementById("screen"), bctx = big.getContext("2d");
 const sctx = document.getElementById("small").getContext("2d");
 const img = bctx.createImageData(240, 240);
-let pending = false, painted = 0;
+let pending = false, painted = 0, firstReceive = 0, maxQueueMs = 0;
+let left = 240, top = 240, right = 0, bottom = 0;
+const shown = new Uint16Array(240 * 240);
 const R5 = Array.from({ length: 32 }, (_, i) => Math.round(i * 255 / 31)), G6 = Array.from({ length: 64 }, (_, i) => Math.round(i * 255 / 63));
 const mirror = createMirror({
   rect(x, y, w, h) {
     const d = img.data, s = mirror.screen;
-    for (let j = y; j < y + h; j++)
-      for (let i = x; i < x + w; i++) {
-        const p = j * 240 + i, v = s[p], o = p * 4;
-        d[o] = R5[v >> 11]; d[o + 1] = G6[(v >> 5) & 63]; d[o + 2] = R5[v & 31]; d[o + 3] = 255;
+    for (let row = y; row < y + h; row++) {
+      const base = row * 240;
+      for (let col = x; col < x + w; col++) {
+        const p = base + col, v = s[p];
+        if (v === shown[p]) continue;
+        shown[p] = v;
+        const at = p * 4;
+        d[at] = R5[v >> 11]; d[at + 1] = G6[(v >> 5) & 63]; d[at + 2] = R5[v & 31];
+        left = Math.min(left, col); right = Math.max(right, col + 1);
+        top = Math.min(top, row); bottom = Math.max(bottom, row + 1);
       }
-    if (!pending) { pending = true; requestAnimationFrame(paint); }
+    }
+    if (!pending && right > left) {
+      pending = true;
+      firstReceive = performance.now();
+      requestAnimationFrame(paint);
+    }
   },
   input: showInput,
   hello(h) {
@@ -547,12 +560,18 @@ const mirror = createMirror({
 });
 function paint() {
   pending = false;
+  const w = right - left, h = bottom - top;
+  if (w <= 0 || h <= 0) return;
+  bctx.putImageData(img, 0, 0, left, top, w, h);
+  sctx.drawImage(big, left, top, w, h, left, top, w, h);
+  left = top = 240;
+  right = bottom = 0;
+  maxQueueMs = Math.max(maxQueueMs, performance.now() - firstReceive);
   painted++;
-  bctx.putImageData(img, 0, 0);
-  sctx.drawImage(big, 0, 0);
 }
 for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
-paint();
+bctx.putImageData(img, 0, 0);
+sctx.drawImage(big, 0, 0);
 
 document.querySelectorAll("[data-zoom]").forEach((b) => b.addEventListener("click", () => {
   const z = +b.dataset.zoom;
@@ -805,8 +824,9 @@ setInterval(() => {
   const b = mirror.stats.bytes - lastBytes, f = painted - lastPainted;
   lastBytes = mirror.stats.bytes; lastPainted = painted;
   /* fixed width: the bar never reflows as the numbers change */
-  nums.textContent = `${String(f).padStart(2, "\u2007")} fps · ${(b / 1024).toFixed(1).padStart(5, "\u2007")} kB/s`;
-  nums.title = mirror.stats.gaps ? `${mirror.stats.gaps} gaps (dropped and resent)` : "";
+  nums.textContent = `${String(f).padStart(2, "\u2007")} updates/s · ${(b / 1024).toFixed(1).padStart(5, "\u2007")} kB/s`;
+  nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}.`;
+  maxQueueMs = 0;
 }, 1000);
 addEventListener("pagehide", () => {
   if (studioPort) studioPort.close();

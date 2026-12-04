@@ -17,20 +17,20 @@
     }
     if(localStorage.getItem("slap5-stats-opt-out")==="1")return;
   }catch{return;}
-  if(navigator.webdriver||navigator.doNotTrack==="1"||navigator.globalPrivacyControl===true||window.top!==window.self||
+  if(navigator.doNotTrack==="1"||navigator.globalPrivacyControl===true||document.prerendering)return;
+  if(counter&&!manual){
+    fetch("https://slapfu.goatcounter.com/counter/"+encodeURIComponent(path)+".json",{credentials:"omit",referrerPolicy:"no-referrer"})
+      .then(response=>{if(!response.ok)throw Error("counter unavailable");return response.json();})
+      .then(data=>{const value=String(data.count??"");if(!/^\d[\d, .]*$/.test(value))throw Error("invalid count");counter.textContent=value;})
+      .catch(()=>{counter.textContent="Unavailable";counter.title="Visitor count unavailable";});
+  }
+  if(navigator.webdriver||window.top!==window.self||
     /bot|crawler|spider|headless|playwright|lighthouse|preview|chatgpt|openai/i.test(navigator.userAgent)||
     ["verify","test","automation","refresh","stats"].some(k=>params.has(k)))return;
-  if(document.prerendering)return;
   const script=document.createElement("script");
   script.async=true;
   script.src="https://gc.zgo.at/count.js";
   script.dataset.goatcounter="https://slapfu.goatcounter.com/count";
   script.dataset.goatcounterSettings=JSON.stringify({path:path});
   document.head.appendChild(script);
-  if(counter&&!manual){
-    fetch("https://slapfu.goatcounter.com/counter/"+encodeURIComponent(path)+".json",{credentials:"omit",referrerPolicy:"no-referrer"})
-      .then(response=>{if(!response.ok)throw Error("counter unavailable");return response.json();})
-      .then(data=>{const value=String(data.count??"");if(!/^\d[\d, .]*$/.test(value))throw Error("invalid count");counter.textContent=value;})
-      .catch(()=>{counter.title="Visitor count unavailable";});
-  }
 })();

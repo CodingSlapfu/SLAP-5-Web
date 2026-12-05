@@ -146,6 +146,7 @@ function drawSong() {
     const row = document.createElement('div');
     row.className = 'song-row';
     row.dataset.arrangementScene = i;
+    row.classList.toggle('scene-selected', i === sceneIndex);
     row.classList.toggle('scene-playing', activeScene === i);
     labels.forEach((_, column) => {
       if (column > 5) {
@@ -406,43 +407,65 @@ function analyzeDrums(source) {
 function renderArrangementScene(scene, kinds) {
   const project = structuredClone(scene.project);
   const active = kind => kinds.includes(kind) && scene.transitionClips?.[kind] === 1;
-  const drums = analyzeDrums(project);
   if (active('breakdown')) {
     project.tracks[4].mix |= mutedTrackBit;
     const bass = project.tracks.slice(0, 4).find(part =>
       eventLanes(part).some(events => events.some(word => word && decodeNote(word)?.pitch < 48)));
     if (bass) bass.mix |= mutedTrackBit;
   }
-  if (!active('breakdown') && (active('roll') || active('fill') || active('build') || active('transition') || active('breakout')) &&
-      !(project.tracks[4].mix & mutedTrackBit)) {
-    const part = project.tracks[4];
-    const rows = eventLanes(part);
-    if ((active('roll') || active('fill') || active('build')) && drums.snare && drums.length >= 8) {
-      const { note, row } = drums.snare;
-      // The fill replaces only this snare lane in the closing beat of its loop.
-      const span = active('build') ? 8 : active('fill') ? 3 : 4;
-      for (let step = drums.length - span; step < drums.length; step++) {
-        if (active('build') && step < drums.length - 4 && step % 2) continue;
-        const velocity = Math.max(1, Math.min(127, note.velocity - (drums.length - step - 1) * 8));
-        rows[row][step] = encodeNote(note.pitch, velocity, Math.min(note.gate, 96), 100);
-        part.offsets[row][step] = 0;
-        part.modes[row][step] = active('roll') ? 1 : 0;
-        part.durations[row][step] = 0;
-      }
+  const result = { ...scene, project };
+  const drum = project.tracks[4];
+  if (drum.mix & mutedTrackBit) return result;
+  const steps = scene.bars * 16;
+  const sourceLength = patternLength(drum.mix);
+
+  function variation(base, accents) {
+    if (!accents.length) return base;
+    const next = structuredClone(base);
+    const part = next.tracks[4];
+    const lanes = eventLanes(part);
+    part.mix = withPatternLength(part.mix, steps);
+    for (const bank of [lanes, part.offsets, part.modes, part.durations]) {
+      bank.forEach(row => {
+        const source = row.slice(0, sourceLength);
+        for (let step = 0; step < steps; step++) row[step] = source[step % sourceLength];
+      });
     }
-    if ((active('breakout') || active('transition')) && (drums.crash || drums.kick)) {
-      const { note, row } = drums.crash || drums.kick;
-      const accents = [];
-      if (active('breakout')) accents.push(0);
-      if (active('transition')) accents.push(drums.length - 1);
-      for (const step of accents) {
-        if (rows.some(events => events[step] && decodeNote(events[step]).pitch === note.pitch) || rows[row][step]) continue;
-        rows[row][step] = encodeNote(note.pitch, note.velocity, note.gate, 100);
-        part.offsets[row][step] = part.modes[row][step] = part.durations[row][step] = 0;
-      }
+    for (const [step, pitches, velocity, ratchet] of accents) {
+      const pitch = pitches.find(p => {
+        const row = drumNotes.indexOf(p) + 1;
+        return row && !lanes[row][step] &&
+          !lanes.some(events => events[step] && decodeNote(events[step]).pitch === p);
+      });
+      if (pitch === undefined) continue;
+      const row = drumNotes.indexOf(pitch) + 1;
+      lanes[row][step] = encodeNote(pitch, velocity, 82, 100);
+      part.offsets[row][step] = part.durations[row][step] = 0;
+      part.modes[row][step] = ratchet ? 1 : 0;
     }
+    return next;
   }
-  return { ...scene, project };
+
+  const opening = active('breakout') ? [[0, [49, 51, 46], 106, false]] : [];
+  const closing = [];
+  if (active('build')) {
+    for (let offset = 8; offset >= 2; offset -= 2)
+      closing.push([steps - offset, [42, 46, 38], 55 + (8 - offset) * 6, false]);
+  }
+  if (active('fill') || active('roll')) {
+    const tones = [[45, 47, 38], [47, 50, 40], [50, 38, 39], [38, 40, 46]];
+    tones.forEach((pitches, i) =>
+      closing.push([steps - 4 + i, pitches, 65 + i * 12, active('roll') && i >= 2]));
+  }
+  if (active('transition')) closing.push([steps - 1, [46, 49, 51], 96, false]);
+  if (opening.length) result.openingProject = variation(project, opening);
+  if (closing.length) result.closingProject = variation(scene.repeats === 1 ? result.openingProject ?? project : project, closing);
+  return result;
+}
+
+function arrangementRepeatProject(scene, repeat) {
+  return (repeat === scene.repeats - 1 ? scene.closingProject : null) ??
+    (repeat === 0 ? scene.openingProject : null) ?? scene.project;
 }
 
 function drawTransitions(locked) {
@@ -503,28 +526,44 @@ $('auto-song').onclick = () => {
   if (!project || playing || songPlaying || take || generation || nativeImport) return;
   const drums = analyzeDrums(project);
   const bars = Math.max(1, ...project.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
-  const busyDrums = drums.hits.length >= drums.length;
-  const roll = !!drums.snare && drums.length >= 8;
-  const breakdown = !!drums.kick;
-  const breakout = !!(drums.crash || drums.kick);
+  const melodic = project.tracks.slice(0, 4).flatMap((part, track) => {
+    if (part.mix & mutedTrackBit) return [];
+    const length = patternLength(part.mix);
+    const notes = eventLanes(part).flatMap(lane => lane.slice(0, length).filter(Boolean).map(decodeNote))
+      .filter(note => note.velocity && note.probability);
+    if (!notes.length) return [];
+    return [{ track, density: notes.length / length,
+      pitch: notes.reduce((sum, note) => sum + note.pitch, 0) / notes.length }];
+  });
+  melodic.sort((a, b) => a.pitch - b.pitch || b.density - a.density || a.track - b.track);
+  const bass = melodic[0]?.pitch < 50 ? melodic[0].track : -1;
+  const accent = melodic.at(-1)?.track;
+  const drumActive = !(project.tracks[4].mix & mutedTrackBit) && drums.hits.length > 0;
   const sections = [
-    ['Intro', 1, breakdown ? 'breakdown' : null],
-    ['Groove', busyDrums ? 2 : 3, null],
-    ['Build', 1, roll ? 'build' : null],
-    ['Breakdown', busyDrums ? 2 : 1, breakdown ? 'breakdown' : null],
-    ['Breakout', 2, breakout ? 'breakout' : null],
-    ['Return', 2, roll ? 'roll' : null],
-    ['Fill', 1, roll ? 'fill' : null],
-    ['Outro', 1, breakout ? 'transition' : breakdown ? 'breakdown' : null],
-  ].filter((section, index) => drums.hits.length || index !== 3);
+    ['Intro', 1, null, melodic.slice(1 + (bass >= 0 && melodic.length > 2 ? 1 : 0)).map(x => x.track)],
+    ['Groove', bars <= 2 ? 2 : 1, null, []],
+    ['Build', 1, drumActive ? 'build' : null, accent !== bass ? [accent] : []],
+    ['Breakdown', 1, drumActive && melodic.length ? 'breakdown' : null, melodic.length > 2 ? [bass] : []],
+    ['Breakout', 1, drumActive ? 'breakout' : null, []],
+    ['Return', 1, drumActive ? 'roll' : null, []],
+    ['Fill', 1, drumActive ? 'fill' : null, accent !== bass ? [accent] : []],
+    ['Outro', 1, drumActive ? 'transition' : null, melodic.slice(1).map(x => x.track)],
+  ];
   arrangementBeforeAuto = { song: structuredClone(arrangement), index: sceneIndex };
   const tracks = [...new Set(sections.map(([, , kind]) => kind).filter(Boolean))];
-  arrangement = { ...arrangement, transitionTracks: tracks, scenes: sections.map(([name, repeats, kind]) => ({
-    name, bars: Math.min(16, bars), repeats, project: structuredClone(project), transitionClips: kind ? { [kind]: 1 } : {},
-  })) };
+  arrangement = { ...arrangement, transitionTracks: tracks, scenes: sections.map(([name, repeats, kind, muted]) => {
+    const copy = structuredClone(project);
+    for (const index of muted) if (copy.tracks[index]) copy.tracks[index].mix |= mutedTrackBit;
+    if (kind === 'breakdown') {
+      copy.tracks[4].mix |= mutedTrackBit;
+      if (bass >= 0 && melodic.length > 1) copy.tracks[bass].mix |= mutedTrackBit;
+    }
+    return { name, bars: Math.min(16, bars), repeats, project: copy,
+      transitionClips: kind ? { [kind]: 1 } : {} };
+  }) };
   sceneIndex = 0;
   activateScene();
-  $('status').textContent = 'Auto Song created an editable arrangement for browser playback.';
+  $('status').textContent = 'Auto Song created an editable arrangement for playback.';
 };
 $('auto-song-undo').onclick = () => {
   if (!arrangementBeforeAuto || playing || songPlaying || take || generation || nativeImport) return;
@@ -547,9 +586,9 @@ function showArrangementBeat(index, downbeat, pulse = true) {
   if (!pulse || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   pulseAnimation?.cancel();
   pulseAnimation = row.animate([
-    { outlineColor: downbeat ? '#fff2ad' : '#ffe15b', outlineWidth: '3px' },
-    { outlineColor: '#77849a', outlineWidth: '1px' },
-  ], { duration: 135, easing: 'ease-out' });
+    { filter: downbeat ? 'brightness(1.78)' : 'brightness(1.55)' },
+    { filter: 'brightness(1)' },
+  ], { duration: 190, easing: 'ease-out' });
 }
 
 function receiveNativeSong(data) {
@@ -615,7 +654,7 @@ function nativeStep(session, absolute) {
   const step = local % (scene.bars * 16);
   const words = [];
   let flags = !session.loop && position + 1 === session.total ? 128 : 0;
-  scene.project.tracks.forEach((part, track) => {
+  arrangementRepeatProject(scene, Math.floor(local / (scene.bars * 16))).tracks.forEach((part, track) => {
     if (part.mix & mutedTrackBit) flags |= 1 << track;
     const index = step % patternLength(part.mix);
     eventLanes(part).forEach((lane, row) => {
@@ -753,7 +792,8 @@ function arrangementMidi(song) {
   let position = 0, random = 1, previousBpm = 0;
   function add(tick, order, bytes) { events.push({ tick, order, bytes }); }
   for (const scene of song.scenes) {
-    const { project } = renderArrangementScene(scene, song.transitionTracks ?? []);
+    const rendered = renderArrangementScene(scene, song.transitionTracks ?? []);
+    let project = rendered.project;
     if (project.bpm !== previousBpm) {
       const tempo = Math.round(60000000 / project.bpm);
       add(position, 0, [0xff, 0x51, 3, tempo >>> 16, tempo >>> 8 & 255, tempo & 255]);
@@ -762,6 +802,7 @@ function arrangementMidi(song) {
     const swing = Math.round(stepTicks * project.swing / 200);
     const count = scene.bars * 16;
     for (let repeat = 0; repeat < scene.repeats; repeat++) {
+      project = arrangementRepeatProject(rendered, repeat);
       for (let step = 0; step < count; step++) {
         const long = !(step & 1);
         const width = stepTicks + (long ? swing : -swing);
@@ -1416,7 +1457,8 @@ $('capture-performance').onclick = async () => {
     await new Promise(resolve => setTimeout(resolve, 8000));
     if (verifiedOutput() !== output) throw new Error('FM-1 disconnected during capture.');
     const values = [];
-    for (const page of [2, 3, 4]) {
+    const pages = verifiedFm1.version >= 75000185 ? [2, 3, 4, 5] : [2, 3, 4];
+    for (const page of pages) {
       if (verifiedOutput() !== output) throw new Error('FM-1 disconnected during capture.');
       const body = await requestPerformance(output, page);
       if (body.length !== 27) throw new Error('FM-1 returned an incomplete performance capture.');
@@ -1427,6 +1469,7 @@ $('capture-performance').onclick = async () => {
       'voiceSpanTicks', 'effectsEstimatedTicks', 'core1Ticks', 'workerWaitTicks', 'coreOverlapTicks',
       'interruptTicks', 'nestedInterrupts', 'workerJobs', 'durationMs', 'midiRxPackets',
       'midiTxPackets', 'mirrorBytes'];
+    if (pages.length === 4) fields.push('preLimiterPeakQ16', 'outputPeakQ16', 'outputOverrangeFrames');
     const report = Object.fromEntries(fields.map((field, index) => [field, values[index]]));
     const file = URL.createObjectURL(new Blob([JSON.stringify({ format: 'slap-5-performance-v1',
       firmware: verifiedFm1.identity, capturedAt: new Date().toISOString(), tickHz: 24000000,

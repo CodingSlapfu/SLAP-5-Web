@@ -186,3 +186,6 @@ body { background: #000; }
   outline-offset: -1px;
   border-radius: .2rem;
 }
+
+.slap-studio #song-grid .scene-selected { background: #182638; box-shadow: inset 4px 0 #79baff; }
+.slap-studio #song-grid .scene-playing { background: #343022; outline: 2px solid #e6bd53; }

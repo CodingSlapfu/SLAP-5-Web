@@ -26,7 +26,10 @@ globalThis.fm1App = {
     this.sendDrums(ex, { postMessage: message => {
       if (scene !== undefined && message.drums && this.song) {
         const { length, ...drums } = message.drums;
-        const part = this.song.scenes[scene].project.tracks[4];
+        const entry = this.song.scenes[scene];
+        delete entry.openingProject;
+        delete entry.closingProject;
+        const part = entry.project.tracks[4];
         part.mix = ((part.mix & ~0x060000ff) | length) >>> 0;
         Object.assign(part, drums);
         part.modes = part.modes.map(lane => lane.map((mode, step) => step < length ? 0 : mode));
@@ -43,7 +46,15 @@ globalThis.fm1App = {
       const part = message.project.tracks[track];
       const previous = this.song.scenes[scene].project.tracks[track];
       part.mix = ((part.mix & ~0x00ffff00) | (previous.mix & 0x00ffff00)) >>> 0;
-      this.song.scenes[scene].project.tracks[track] = part;
+      const entry = this.song.scenes[scene];
+      entry.project.tracks[track] = part;
+      if (track === 4) {
+        delete entry.openingProject;
+        delete entry.closingProject;
+      } else {
+        if (entry.openingProject) entry.openingProject.tracks[track] = part;
+        if (entry.closingProject) entry.closingProject.tracks[track] = part;
+      }
       port.postMessage({ type: 'scene-take', scene, track, part });
     } } }, { command: 'read-take' });
   },
@@ -106,7 +117,9 @@ globalThis.fm1App = {
           ex.studio_transport(0);
           port.postMessage({ type: 'song-stopped' });
         } else {
-          this.loadProject(ex, scene.project);
+          const repeatProject = (song.repeat === scene.repeats - 1 ? scene.closingProject : null) ??
+            (song.repeat === 0 ? scene.openingProject : null) ?? scene.project;
+          this.loadProject(ex, repeatProject);
           ex.studio_transport(1);
           song.barSamples = Math.floor(44100 * 15 / scene.project.bpm) * 16;
           song.remaining = song.barSamples * scene.bars;

@@ -1373,15 +1373,89 @@ function verifiedOutput() {
     ? verifiedFm1.output : null;
 }
 
+let performanceReply, performanceId = 0, performanceCapture = false;
+
+function readPerformanceReply(data) {
+  if (!performanceReply || data.length > 100 || data.at(-1) !== 0xf7) return;
+  const bytes = unpack7(data.slice(1, -1));
+  const size = bytes[3];
+  if (bytes[0] || bytes[1] !== 0x59 || bytes[2] !== 0x5a || bytes[4] || bytes[5] ||
+      (size !== 3 && size !== 27) || bytes.length !== 7 + size) return;
+  const body = bytes.slice(6, -1);
+  if (body[0] !== performanceReply.id || body[1] !== performanceReply.op ||
+      (~body.reduce((sum, byte) => sum + byte, 0) & 255) !== bytes.at(-1)) return;
+  performanceReply.finish(body);
+}
+
+function requestPerformance(output, op) {
+  const id = ++performanceId & 255;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(null), 1250);
+    function finish(body) {
+      clearTimeout(timer);
+      performanceReply = null;
+      if (!body || body[2]) reject(new Error('FM-1 diagnostics unavailable or capture expired.'));
+      else resolve(body);
+    }
+    performanceReply = { id, op, finish };
+    try {
+      output.send([0xf0, ...pack7([0, 0x59, 0x5a, 2, 0, 0, id, op, ~(id + op) & 255]), 0xf7]);
+    } catch { finish(null); }
+  });
+}
+
+$('capture-performance').onclick = async () => {
+  const output = verifiedOutput();
+  if (!output || performanceCapture) return;
+  performanceCapture = true;
+  $('capture-performance').disabled = true;
+  const status = $('performance-status');
+  try {
+    await requestPerformance(output, 1);
+    status.textContent = 'Capturing for 8 seconds. Play your workload now.';
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    if (verifiedOutput() !== output) throw new Error('FM-1 disconnected during capture.');
+    const values = [];
+    for (const page of [2, 3, 4]) {
+      if (verifiedOutput() !== output) throw new Error('FM-1 disconnected during capture.');
+      const body = await requestPerformance(output, page);
+      if (body.length !== 27) throw new Error('FM-1 returned an incomplete performance capture.');
+      const view = new DataView(Uint8Array.from(body).buffer);
+      for (let index = 0; index < 6; index++) values.push(view.getUint32(3 + index * 4, true));
+    }
+    const fields = ['callbacks', 'peakHalfTicks', 'deadlineMisses', 'xruns', 'halfTicks', 'appTicks',
+      'voiceSpanTicks', 'effectsEstimatedTicks', 'core1Ticks', 'workerWaitTicks', 'coreOverlapTicks',
+      'interruptTicks', 'nestedInterrupts', 'workerJobs', 'durationMs', 'midiRxPackets',
+      'midiTxPackets', 'mirrorBytes'];
+    const report = Object.fromEntries(fields.map((field, index) => [field, values[index]]));
+    const file = URL.createObjectURL(new Blob([JSON.stringify({ format: 'slap-5-performance-v1',
+      firmware: verifiedFm1.identity, capturedAt: new Date().toISOString(), tickHz: 24000000,
+      scalarFxSampleStride: 32, ...report }, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = file;
+    link.download = 'slap-5-performance.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(file), 2000);
+    status.textContent = `Saved ${report.callbacks} callbacks · ${report.deadlineMisses} deadline misses · ${report.xruns} XRUNs`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    performanceCapture = false;
+    updateMidiProbe();
+  }
+};
+
 function updateMidiProbe() {
   if (!verifiedOutput()) {
     verifiedFm1 = null;
+    performanceReply?.finish(null);
     filterRead?.finish(false);
     songReader.cancel();
     closeStudioMirror();
   }
   if (verifiedFm1 && !probingFm1) openStudioMirror();
   $('connection-state').textContent = verifiedFm1 ? 'FM-1 connected · USB' : 'FM-1 disconnected';
+  $('capture-performance').disabled = performanceCapture || !verifiedFm1 || verifiedFm1.version < 75000184;
   refreshNativeRestore();
   $('native-zip-device').disabled = probingFm1 || !verifiedFm1 || readingSongs;
   $('native-zip-all').disabled = $('native-zip-device').disabled;
@@ -1414,6 +1488,7 @@ function attachMidiInputs() {
       if (status === 0xf0 && verifiedFm1?.input === input) {
         songReader.receive(data);
         receiveNativeSong(data);
+        readPerformanceReply(data);
       }
       if (status === 0xf0 && mirrorSession?.input === input) mirrorSession.onData(data);
       if (filterRead && input === verifiedFm1?.input && status === filterRead.channel) {
@@ -1571,7 +1646,7 @@ async function probeFm1() {
         input.state !== 'connected' || output.state !== 'connected' ||
         $('midi-input').value !== input.id || $('midi-output').value !== output.id)
       throw new Error('No running FM-1 answered on the selected ports.');
-    if (/^FM-1_75\d{6}$/.test(id.text)) verifiedFm1 = { input, output, mixerRead: id.version >= 75000172 };
+    if (/^FM-1_75\d{6}$/.test(id.text)) verifiedFm1 = { input, output, identity: id.text, version: id.version, mixerRead: id.version >= 75000172 };
     $('status').textContent = `Verified over USB: ${id.text}.`;
   } catch (error) {
     $('status').textContent = error.message;

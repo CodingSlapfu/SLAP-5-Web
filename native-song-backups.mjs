@@ -152,13 +152,21 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
         status.textContent = 'Reading existing FM-1 slots before bank restoration…';
         const original = await read();
         if (session() !== device) throw new Error('FM-1 connection changed.');
+        const originals = new Map(original.map(song => [song.slot, song.bytes]));
+        const pending = archive.filter(song => !equalBytes(originals.get(song.slot), song.bytes))
+          .sort((a, b) => a.slot - b.slot);
+        if (!pending.length) {
+          restoreBank.textContent = 'Restore saved bank';
+          status.textContent = 'All archive slots already match this FM-1. No writes needed.';
+          return;
+        }
+        const unchanged = archive.length - pending.length;
         await downloadSongs(original, 'slap5-before-bank-restore.zip', true);
-        if (!confirm('Confirm the original bank ZIP downloaded. Continue with one armed and verified slot at a time?')) {
+        if (!confirm(`Confirm the original bank ZIP downloaded. Restore slots ${pending.map(song => song.slot).join(', ')}? ${unchanged} matching slots will be skipped.`)) {
           status.textContent = 'Bank restore canceled.';
           return;
         }
-        bankRestore = { device, archive, originals: new Map(original.map(song => [song.slot, song.bytes])),
-          pending: archive.slice().sort((a, b) => a.slot - b.slot) };
+        bankRestore = { device, archive, originals, pending };
         status.textContent = `On the FM-1, arm slot ${bankRestore.pending[0].slot}. Press Restore next slot when ready.`;
         restoreBank.textContent = 'Restore next slot';
         return;
@@ -182,7 +190,7 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
       } else {
         bankRestore = undefined;
         restoreBank.textContent = 'Restore saved bank';
-        status.textContent = 'Restored and verified all occupied slots from the archive.';
+        status.textContent = 'Restored and verified all differing archive slots.';
       }
     } catch (error) {
       bankRestore = undefined;

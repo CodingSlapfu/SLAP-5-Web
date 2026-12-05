@@ -266,7 +266,7 @@ function createMirror(on = {}) {
       on.rect?.(x, y, w, h);
     } else if (cmd === MR_COMMIT && n === 5) {
       if (seq !== b[0]) { stats.gaps++; on.gap?.(); return; }
-      on.commit?.();
+      on.commit?.((b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24) >>> 0);
     } else if (cmd === MR_INPUT && n >= 21) {
       const u32 = (o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
       const lit = b[15] | b[16] << 8;
@@ -608,8 +608,13 @@ const mirror = createMirror({
       requestAnimationFrame(paint);
     }
   },
-  commit() {
+  commit(deviceMs) {
     if (!bulkSession) return;
+    if (bulkSession.lastDeviceMs !== null) {
+      const gap = (deviceMs - bulkSession.lastDeviceMs) >>> 0;
+      if (gap < 6000 && gap > bulkSession.maxGapMs) bulkSession.maxGapMs = gap;
+    }
+    bulkSession.lastDeviceMs = deviceMs;
     bulkSession.commits++;
     bulkQueue.drain((row, from, to) => {
       const base = row * 240;
@@ -625,6 +630,7 @@ const mirror = createMirror({
     transport = h.transport;
     bulkButton.hidden = h.version < 7 || !navigator.serial || !h.on;
     if (bulkSession && transport?.bulk) bulkSession.confirmed = true;
+    else if (bulkSession?.confirmed) void stopBulk(bulkSession);
     const mode = h.on && h.version >= 4 ? (h.version >= 6 ? 4 : 3) : 0;
     const upgrade = mode && mode !== bitmapMirror;
     bitmapMirror = mode;
@@ -713,7 +719,7 @@ bulkButton.addEventListener('click', async () => {
     await port.open({ baudRate: 115200, bufferSize: 16384 });
     await port.setSignals({ dataTerminalReady: true });
     reader = port.readable.getReader();
-    session = { reader, confirmed: false, commits: 0 };
+    session = { reader, confirmed: false, commits: 0, lastDeviceMs: null, maxGapMs: 0 };
     queue.drain(() => {});
     bulkSession = session;
     bulkScreen = shown.slice();
@@ -968,7 +974,7 @@ byRole.forEach((k, r) => {                             // a knob: one detent a w
 });
 
 // keep-alive (the FM-1 stops after 6 s without one), reconnection, the numbers
-let lastBytes = 0, lastPainted = 0, lastBulk = null, lastCommits = 0;
+let lastBytes = 0, lastPainted = 0, lastBulk = null, lastCommits = 0, lastStatAt = performance.now();
 setInterval(() => {
   if (!outPort) return;
   const quiet = performance.now() - lastHeard;
@@ -977,16 +983,21 @@ setInterval(() => {
   else { send(1); if (heardHello) say(bulkSession?.confirmed ? "Mirroring over USB bulk." : `Mirroring ${(inPort || studioPort)?.name || NAME}.`, "on"); }
 }, 2000);
 setInterval(() => {
+  const now = performance.now();
+  const elapsed = Math.max(now - lastStatAt, 1);
+  lastStatAt = now;
   const b = mirror.stats.bytes - lastBytes, f = painted - lastPainted;
   lastBytes = mirror.stats.bytes; lastPainted = painted;
   const commits = bulkSession ? bulkSession.commits - (lastBulk === bulkSession ? lastCommits : 0) : 0;
   lastBulk = bulkSession;
   lastCommits = bulkSession?.commits || 0;
   /* fixed width: the bar never reflows as the numbers change */
-  nums.textContent = `${String(f).padStart(2, "\u2007")} updates/s · ${(b / 1024).toFixed(1).padStart(5, "\u2007")} kB/s`;
-  nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}. Rectangle updates merged before paint ${coalesced}.${bulkSession ? ` Bulk commits this interval ${commits}.` : ''}`;
+  const rate = Math.round((bulkSession ? commits : f) * 1000 / elapsed);
+  nums.textContent = `${String(rate).padStart(2, "\u2007")} ${bulkSession ? "commits" : "updates"}/s · ${(b * 1000 / (1024 * elapsed)).toFixed(1).padStart(5, "\u2007")} kB/s`;
+  nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}. Rectangle updates merged before paint ${coalesced}.${bulkSession ? ` Bulk commits this interval ${commits}, longest device commit gap ${bulkSession.maxGapMs} ms.` : ''}`;
   if (transport) nums.title += ` USB pending ${transport.queued} B, peak ${transport.peak} B, rejected packets ${transport.drops}, gated blits ${transport.busyBlits}.`;
   maxQueueMs = 0;
+  if (bulkSession) bulkSession.maxGapMs = 0;
 }, 1000);
 addEventListener("pagehide", () => {
   if (studioPort) studioPort.close();

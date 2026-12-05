@@ -60,7 +60,11 @@ function validateSong(value) {
     if (!transitionClips || Array.isArray(transitionClips) || typeof transitionClips !== 'object' ||
         Object.entries(transitionClips).some(([kind, state]) => !transitionTracks.includes(kind) || ![1, 2].includes(state)))
       throw new Error('Invalid arrangement clip.');
-    return { ...scene, automation, transitionClips, project: validateProject(scene.project) };
+    const transitionStrength = scene.transitionStrength ?? {};
+    if (!transitionStrength || Array.isArray(transitionStrength) || typeof transitionStrength !== 'object' ||
+        Object.entries(transitionStrength).some(([kind, value]) => !transitionClips[kind] || !within(value, 25, 150)))
+      throw new Error('Invalid transition strength.');
+    return { ...scene, automation, transitionClips, transitionStrength, project: validateProject(scene.project) };
   }) };
 }
 
@@ -409,15 +413,24 @@ function renderArrangementScene(scene, kinds) {
   const active = kind => kinds.includes(kind) && scene.transitionClips?.[kind] === 1;
   if (active('breakdown')) {
     project.tracks[4].mix |= mutedTrackBit;
-    const bass = project.tracks.slice(0, 4).find(part =>
-      eventLanes(part).some(events => events.some(word => word && decodeNote(word)?.pitch < 48)));
+    const bass = project.tracks.slice(0, 4).find(part => {
+      if (part.mix & mutedTrackBit) return false;
+      const length = patternLength(part.mix);
+      return eventLanes(part).some(events =>
+        events.slice(0, length).some(word => word && decodeNote(word)?.pitch < 48));
+    });
     if (bass) bass.mix |= mutedTrackBit;
   }
   const result = { ...scene, project };
   const drum = project.tracks[4];
   if (drum.mix & mutedTrackBit) return result;
   const steps = scene.bars * 16;
-  const sourceLength = patternLength(drum.mix);
+  const { length: sourceLength, hits, snare, crash } = analyzeDrums(project);
+  const loudness = snare?.note.velocity ?? 104;
+  const accentVelocity = (relative, kind) => Math.max(1, Math.min(127,
+    Math.round(loudness * relative * (scene.transitionStrength?.[kind] ?? 100) / 10400)));
+  const hats = hits.filter(({ note }) => [42, 44, 46].includes(note.pitch));
+  const offbeats = hats.filter(({ step }) => step % 4 === 2).length;
 
   function variation(base, accents) {
     if (!accents.length) return base;
@@ -446,18 +459,20 @@ function renderArrangementScene(scene, kinds) {
     return next;
   }
 
-  const opening = active('breakout') ? [[0, [49, 51, 46], 106, false]] : [];
+  const opening = active('breakout') ? [[0, [crash?.note.pitch ?? 49, 49, 51, 46], accentVelocity(106, 'breakout'), false]] : [];
   const closing = [];
   if (active('build')) {
     for (let offset = 8; offset >= 2; offset -= 2)
-      closing.push([steps - offset, [42, 46, 38], 55 + (8 - offset) * 6, false]);
+      closing.push([steps - offset, offbeats * 2 > hats.length ? [46, 42, 38] : [42, 46, 38],
+        accentVelocity(55 + (8 - offset) * 6, 'build'), false]);
   }
   if (active('fill') || active('roll')) {
-    const tones = [[45, 47, 38], [47, 50, 40], [50, 38, 39], [38, 40, 46]];
+    const backbeat = snare?.note.pitch ?? 38;
+    const tones = [[45, 47, backbeat], [47, 50, backbeat], [50, backbeat, 39], [backbeat, 38, 40, 46]];
     tones.forEach((pitches, i) =>
-      closing.push([steps - 4 + i, pitches, 65 + i * 12, active('roll') && i >= 2]));
+      closing.push([steps - 4 + i, pitches, accentVelocity(65 + i * 12, active('roll') ? 'roll' : 'fill'), active('roll') && i >= 2]));
   }
-  if (active('transition')) closing.push([steps - 1, [46, 49, 51], 96, false]);
+  if (active('transition')) closing.push([steps - 1, [46, crash?.note.pitch ?? 49, 51], accentVelocity(96, 'transition'), false]);
   if (opening.length) result.openingProject = variation(project, opening);
   if (closing.length) result.closingProject = variation(scene.repeats === 1 ? result.openingProject ?? project : project, closing);
   return result;
@@ -487,9 +502,28 @@ function drawTransitions(locked) {
       button.onclick = () => { run(); drawSong(); };
       return button;
     };
-    row.append(title,
+    row.append(title);
+    if (kind !== 'breakdown') {
+      const strength = document.createElement('input');
+      strength.type = 'number';
+      strength.min = 25;
+      strength.max = 150;
+      strength.value = scene.transitionStrength?.[kind] ?? 100;
+      strength.disabled = locked;
+      strength.onchange = () => {
+        if (!within(strength.valueAsNumber, 25, 150)) {
+          strength.value = scene.transitionStrength?.[kind] ?? 100;
+          return;
+        }
+        (scene.transitionStrength ??= {})[kind] = strength.valueAsNumber;
+      };
+      const label = document.createElement('label');
+      label.append('Accent strength % ', strength);
+      row.append(label);
+    }
+    row.append(
       action(state === 2 ? 'Unmute clip' : 'Mute clip', () => { clips[kind] = state === 2 ? 1 : 2; }),
-      action('Remove clip', () => { delete clips[kind]; }));
+      action('Remove clip', () => { delete clips[kind]; delete scene.transitionStrength?.[kind]; }));
     return row;
   }));
 }
@@ -591,6 +625,15 @@ function showArrangementBeat(index, downbeat, pulse = true) {
   ], { duration: 190, easing: 'ease-out' });
 }
 
+// Only the small live firmware queue can advance between replies. Reject an
+// older asynchronous notification instead of treating it as a forward wrap.
+function nativeReadPosition(session, read) {
+  if (session.absoluteRead === undefined) return read;
+  const delta = (read - session.absoluteRead) & 0xffff;
+  if (delta < 0x8000) session.absoluteRead += delta;
+  return session.absoluteRead;
+}
+
 function receiveNativeSong(data) {
   if ((!nativeReply && !nativeSong?.notifications) || data.at(-1) !== 0xf7 || data.length > 24) return;
   const msg = unpack7(data.slice(1, -1));
@@ -599,7 +642,7 @@ function receiveNativeSong(data) {
   const body = msg.slice(6, -1);
   if ((~body.reduce((sum, v) => sum + v, 0) & 255) !== msg.at(-1)) return;
   if (body[1] === 7 && nativeSong?.notifications && body[2] === nativeSong.token) {
-    nativeSong.progress = { state: body[4], read: body[5] | body[6] << 8 };
+    nativeSong.progress = { state: body[4], read: nativeReadPosition(nativeSong, body[5] | body[6] << 8) };
     nativeSong.wake?.();
     return;
   }
@@ -640,11 +683,52 @@ function nativeSongRequest(session, op, args = []) {
         };
         reject(new Error(errors[reply[3]] ?? 'FM-1 rejected playback.'));
       }
-      else resolve({ state: reply[4], read: reply[5] | reply[6] << 8 });
+      else {
+        if (op === 5) session.absoluteRead = 0;
+        resolve({ state: reply[4], read: nativeReadPosition(session, reply[5] | reply[6] << 8) });
+      }
     }
     nativeReply = { id, op, token: session.token, finish };
     transmit();
   });
+}
+
+// Only share an already recalled native sound state when all instrument
+// settings match. Sequencer data, clock and level/pan are streamed separately.
+function nativeSoundKey(project) {
+  const sorted = value => value && typeof value === 'object' && !Array.isArray(value) ?
+    Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
+  return JSON.stringify(sorted({
+    drumFilters: project.drumFilters, mixer: project.mixer, metronome: project.metronome,
+    tracks: project.tracks.map(part => {
+      const { patch, envelope, ...voice } = part.nativeVoice ?? {};
+      return [sorted(voice), part.timbre, part.fmEnvelopes, part.fx];
+    }),
+  }));
+}
+
+function nativeSceneProgram(project) {
+  return [
+    ...project.tracks.flatMap(part => [part.patch & 255, part.patch >>> 8]),
+    ...project.tracks.slice(0, 4).flatMap(part => {
+      const envelope = part.nativeVoice.envelope;
+      return [envelope & 255, envelope >>> 8 & 255, envelope >>> 16 & 255, envelope >>> 24,
+        (part.mix & modernSynth ? 1 : 0) | (part.mix & advancedSynth ? 2 : 0)];
+    }),
+  ];
+}
+
+function nativeSceneMix(scene, bar) {
+  const bytes = scene.project.tracks.flatMap(part =>
+    [part.mix >>> 16 & 255, part.mix >>> 8 & 255]);
+  // A point holds until superseded in the current repeat. The next
+  // repeat or scene starts from its own mix snapshot again.
+  for (const point of [...(scene.automation ?? [])].sort((a, b) => a.bar - b.bar)) {
+    if (point.bar > bar) break;
+    if (point.level !== undefined) bytes[2 * point.track] = point.level;
+    if (point.pan !== undefined) bytes[2 * point.track + 1] = point.pan;
+  }
+  return bytes;
 }
 
 function nativeStep(session, absolute) {
@@ -655,7 +739,10 @@ function nativeStep(session, absolute) {
   const words = [];
   let flags = !session.loop && position + 1 === session.total ? 128 : 0;
   arrangementRepeatProject(scene, Math.floor(local / (scene.bars * 16))).tracks.forEach((part, track) => {
-    if (part.mix & mutedTrackBit) flags |= 1 << track;
+    if (part.mix & mutedTrackBit) {
+      flags |= 1 << track;
+      return;
+    }
     const index = step % patternLength(part.mix);
     eventLanes(part).forEach((lane, row) => {
       const note = decodeNote(lane[index]);
@@ -665,17 +752,29 @@ function nativeStep(session, absolute) {
         (part.offsets?.[row]?.[index] ?? 0) | (part.modes?.[row]?.[index] ?? 0) << 4, ticks & 255, ticks >>> 8);
     });
   });
-  return [absolute & 255, absolute >>> 8 & 255, flags, words.length / 8, ...words];
+  const automation = session.mixSupported && step % 16 === 0 ? nativeSceneMix(scene, step / 16) : [];
+  if (automation.length) flags |= 32;
+  const clock = session.clockSupported && local === 0 ? [scene.project.bpm, scene.project.swing] : [];
+  if (clock.length) flags |= 64;
+  const program = session.programSupported && local === 0 ? nativeSceneProgram(scene.project) : [];
+  return [absolute & 255, absolute >>> 8 & 255, flags, words.length / 8 | (program.length ? 128 : 0),
+    ...automation, ...clock, ...program, ...words];
 }
 
 async function serveNativeSong(session) {
   let cursor = 0;
   try {
     await nativeSongRequest(session, 0);
-    const { slot, sha256 } = session.origin;
-    const [saved] = await songReader.read(slot, slot);
-    if (!saved || await nativeDigest(saved.bytes) !== sha256)
-      throw new Error('Saved FM-1 source missing or changed. Reimport the loop from the connected device.');
+    const sources = new Map();
+    for (const { slot, sha256 } of session.origins ?? [session.origin]) {
+      if (session.stop) return;
+      const [candidate] = await songReader.read(slot, slot);
+      if (!candidate || await nativeDigest(candidate.bytes) !== sha256)
+        throw new Error('Saved FM-1 source missing or changed. Reimport the loop from the connected device.');
+      sources.set(slot, candidate);
+    }
+    const slot = session.origin.slot;
+    const saved = sources.get(slot);
     if (session.stop) return;
     const crc = crc32(saved.bytes);
     const { bpm, swing } = session.scenes[0].project;
@@ -691,8 +790,8 @@ async function serveNativeSong(session) {
     let progress = { state: 1, read: 0 };
     while (!session.stop && progress.state <= 2) {
       while (!session.stop && progress.state <= 2 && cursor - progress.read < 8 && (session.loop || cursor < session.total)) {
-        // Keep the 16-bit firmware sequence space unambiguous.
-        if (cursor >= 65520) throw new Error('Native session reached its step limit. Restart playback.');
+        if (cursor >= 65520 && !session.wrapSupported)
+          throw new Error('This FM-1 firmware reached its native session step limit. Restart playback.');
         progress = await nativeSongRequest(session, 2, nativeStep(session, cursor++));
       }
       if (session.stop) break;
@@ -770,17 +869,34 @@ $('song-play').onclick = () => {
       index: arrangement.scenes.indexOf(scene) };
   });
   const origin = scenes[0].project.nativeOrigin;
-  if (!origin || scenes.some(({ project }) =>
-      project.nativeOrigin?.slot !== origin.slot || project.nativeOrigin?.sha256 !== origin.sha256)) {
-    $('song-position').textContent = 'Use scenes from one saved FM-1 loop for native playback.';
+  const origins = new Map();
+  for (const { project } of scenes) {
+    const source = project.nativeOrigin;
+    if (!source || (origins.has(source.slot) && origins.get(source.slot).sha256 !== source.sha256)) {
+      $('song-position').textContent = 'Reimport missing or conflicting FM-1 loop sources.';
+      return;
+    }
+    origins.set(source.slot, source);
+  }
+  const mixSupported = verifiedFm1?.version >= 75000187;
+  if (origins.size > 1 && (!mixSupported ||
+      scenes.some(({ project }) => nativeSoundKey(project) !== nativeSoundKey(scenes[0].project) ||
+        project.tracks.slice(0, 4).some(part => !part.nativeVoice)))) {
+    $('song-position').textContent = 'Native playback across saved loops requires matching FX and custom sound controls.';
     return;
   }
-  if (scenes.some(scene => scene.automation?.length || scene.project.bpm !== scenes[0].project.bpm ||
+  if (!mixSupported && scenes.some(scene => scene.project.bpm !== scenes[0].project.bpm ||
       scene.project.swing !== scenes[0].project.swing)) {
-    $('song-position').textContent = 'FM-1 playback requires shared tempo and swing and does not support mix automation.';
+    $('song-position').textContent = 'FM-1 playback requires shared tempo and swing.';
     return;
   }
-  nativeSong = { output, origin, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off' };
+  if (!mixSupported && scenes.some(scene => scene.automation?.length)) {
+    $('song-position').textContent = 'This FM-1 firmware does not support native mix automation.';
+    return;
+  }
+  nativeSong = { output, origin, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off', wrapSupported: verifiedFm1?.version >= 75000187,
+    origins: [...origins.values()], clockSupported: mixSupported, programSupported: mixSupported && origins.size > 1,
+    mixSupported: mixSupported && (origins.size > 1 || scenes.some(scene => scene.automation?.length)) };
   songPlaying = true;
   $('song-position').textContent = 'Checking saved FM-1 source · keep transport stopped';
   draw();
@@ -790,6 +906,8 @@ function arrangementMidi(song) {
   const ppq = 480, stepTicks = ppq / 4;
   const events = [];
   let position = 0, random = 1, previousBpm = 0;
+  const withAutomation = song.scenes.some(scene => scene.automation?.length);
+  let previousMix = [];
   function add(tick, order, bytes) { events.push({ tick, order, bytes }); }
   for (const scene of song.scenes) {
     const rendered = renderArrangementScene(scene, song.transitionTracks ?? []);
@@ -807,6 +925,18 @@ function arrangementMidi(song) {
         const long = !(step & 1);
         const width = stepTicks + (long ? swing : -swing);
         const start = position + step * stepTicks + (long ? 0 : swing);
+        if (withAutomation && !(step % 16)) {
+          const mix = nativeSceneMix(scene, step / 16).map(value => Math.round(value * 127 / 255));
+          for (let track = 0; track < 5; track++) {
+            const channel = track === 4 ? 9 : track;
+            for (let control = 0; control < 2; control++) {
+              const index = track * 2 + control;
+              if (mix[index] !== previousMix[index])
+                add(start, 0, [0xb0 | channel, control ? 10 : 7, mix[index]]);
+            }
+          }
+          previousMix = mix;
+        }
         project.tracks.forEach((part, track) => {
           if (part.mix & mutedTrackBit) return;
           const channel = track === 4 ? 9 : track;

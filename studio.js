@@ -695,14 +695,14 @@ function nativeSongRequest(session, op, args = []) {
 
 // Only share an already recalled native sound state when all instrument
 // settings match. Sequencer data, clock and level/pan are streamed separately.
-function nativeSoundKey(project) {
+function nativeSoundKey(project, includeFx = true) {
   const sorted = value => value && typeof value === 'object' && !Array.isArray(value) ?
     Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
   return JSON.stringify(sorted({
     drumFilters: project.drumFilters, mixer: project.mixer, metronome: project.metronome,
     tracks: project.tracks.map(part => {
-      const { patch, envelope, ...voice } = part.nativeVoice ?? {};
-      return [sorted(voice), part.timbre, part.fmEnvelopes, part.fx];
+      const { patch, envelope, harmony, lfo, ...voice } = part.nativeVoice ?? {};
+      return [sorted(includeFx ? { ...voice, harmony, lfo } : voice), part.timbre, part.fmEnvelopes, includeFx ? part.fx : null];
     }),
   }));
 }
@@ -757,8 +757,14 @@ function nativeStep(session, absolute) {
   const clock = session.clockSupported && local === 0 ? [scene.project.bpm, scene.project.swing] : [];
   if (clock.length) flags |= 64;
   const program = session.programSupported && local === 0 ? nativeSceneProgram(scene.project) : [];
-  return [absolute & 255, absolute >>> 8 & 255, flags, words.length / 8 | (program.length ? 128 : 0),
-    ...automation, ...clock, ...program, ...words];
+  const bytes = word => [word & 255, word >>> 8 & 255, word >>> 16 & 255, word >>> 24];
+  const fx = session.sceneFxSupported && program.length ? [
+    ...scene.project.tracks.slice(0, 4).flatMap(part => [part.nativeVoice.harmony, part.nativeVoice.lfo].flatMap(bytes)),
+    ...scene.project.tracks.flatMap(part => part.fx.flatMap(bytes))
+  ] : [];
+  return [absolute & 255, absolute >>> 8 & 255, flags,
+    words.length / 8 | (program.length ? 128 : 0) | (fx.length ? 64 : 0),
+    ...automation, ...clock, ...program, ...fx, ...words];
 }
 
 async function serveNativeSong(session) {
@@ -879,8 +885,9 @@ $('song-play').onclick = () => {
     origins.set(source.slot, source);
   }
   const mixSupported = verifiedFm1?.version >= 75000187;
+  const sceneFxSupported = verifiedFm1?.version >= 75000188;
   if (origins.size > 1 && (!mixSupported ||
-      scenes.some(({ project }) => nativeSoundKey(project) !== nativeSoundKey(scenes[0].project) ||
+      scenes.some(({ project }) => nativeSoundKey(project, !sceneFxSupported) !== nativeSoundKey(scenes[0].project, !sceneFxSupported) ||
         project.tracks.slice(0, 4).some(part => !part.nativeVoice)))) {
     $('song-position').textContent = 'Native playback across saved loops requires matching FX and custom sound controls.';
     return;
@@ -895,7 +902,7 @@ $('song-play').onclick = () => {
     return;
   }
   nativeSong = { output, origin, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off', wrapSupported: verifiedFm1?.version >= 75000187,
-    origins: [...origins.values()], clockSupported: mixSupported, programSupported: mixSupported && origins.size > 1,
+    origins: [...origins.values()], clockSupported: mixSupported, sceneFxSupported, programSupported: mixSupported && origins.size > 1,
     mixSupported: mixSupported && (origins.size > 1 || scenes.some(scene => scene.automation?.length)) };
   songPlaying = true;
   $('song-position').textContent = 'Checking saved FM-1 source · keep transport stopped';

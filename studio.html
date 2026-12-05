@@ -23,6 +23,14 @@
       <p id="connect-status" role="status"></p>
       <button id="capture-performance" type="button" disabled>Capture FM-1 performance</button>
       <p id="performance-status" role="status"></p>
+      <details id="usb-recording" hidden>
+        <summary>Record USB audio</summary>
+        <button id="usb-audio-inputs" type="button">Find audio inputs</button>
+        <label>Audio input <select id="usb-audio-input" disabled></select></label>
+        <button id="usb-audio-record" type="button" disabled>Record</button>
+        <a id="usb-audio-download" hidden>Download recording</a>
+        <p id="usb-audio-status" role="status"></p>
+      </details>
     </section>
     <nav class="studio-workspaces" aria-label="Workspaces" hidden>
       <a href="#mirror-title">FM-1</a><a href="#song-mode">Song Mode</a><a href="#my-loops">Saved loops</a>
@@ -226,5 +234,6 @@
     <p id="status" role="status" aria-live="polite"></p>
   </main>
   <script type="module" src="studio.js"></script>
+  <script type="module" src="usb-audio-recording.mjs"></script>
 </body>
 </html>

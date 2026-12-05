@@ -108,6 +108,7 @@ html.studio-screen, .studio-screen body, .studio-screen main {
   <span class="dot" id="dot" aria-hidden="true"></span>
   <span id="status" role="status" aria-live="polite">Not connected.</span>
   <button id="connect" class="primary" type="button">Connect</button>
+  <button id="bulk-connect" type="button" hidden>Use USB bulk Mirror</button>
   <label>In <select id="inSel" aria-label="MIDI input (from the FM-1)"></select></label>
   <label>Out <select id="outSel" aria-label="MIDI output (to the FM-1)"></select></label>
   <span class="zoom" role="group" aria-label="Screen size">
@@ -170,7 +171,7 @@ html.studio-screen, .studio-screen body, .studio-screen main {
 "use strict";
 // --- decoder: begin (tests/host/mirror_test.mjs runs this part in Node) ---
 // the mirror's frames (fm1-base device/mirror.c): F0 pack7(00 59 cmd len24 body ~sum8(body)) F7.
-const MR_REQ = 0x50, MR_RECT = 0x51, MR_FILL = 0x52, MR_INPUT = 0x53, MR_REMOTE = 0x54, MR_BIMAP = 0x57;
+const MR_REQ = 0x50, MR_RECT = 0x51, MR_FILL = 0x52, MR_INPUT = 0x53, MR_REMOTE = 0x54, MR_BIMAP = 0x57, MR_COMMIT = 0x58;
 function mrPack7(bytes) {
   const out = [];
   let acc = 0, nb = 0;
@@ -263,6 +264,9 @@ function createMirror(on = {}) {
       for (let j = y; j < Math.min(240, y + h); j++) screen.fill(c, j * 240 + x, j * 240 + Math.min(240, x + w));
       stats.fills++;
       on.rect?.(x, y, w, h);
+    } else if (cmd === MR_COMMIT && n === 5) {
+      if (seq !== b[0]) { stats.gaps++; on.gap?.(); return; }
+      on.commit?.();
     } else if (cmd === MR_INPUT && n >= 21) {
       const u32 = (o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
       const lit = b[15] | b[16] << 8;
@@ -272,7 +276,7 @@ function createMirror(on = {}) {
     } else if (cmd === MR_REQ && n >= 4) {
       const u32 = o => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
       const transport = b[0] >= 5 && n >= 16 ? {
-        queued: b[4] | b[5] << 8, peak: b[6] | b[7] << 8,
+        queued: b[4] | b[5] << 8, peak: b[6] | b[7] << 8, bulk: n >= 17 && !!b[16],
         drops: u32(8), busyBlits: u32(12),
       } : null;
       on.hello?.({ version: b[0], on: !!b[1], w: b[2] + 1, h: b[3] + 1, transport });
@@ -553,35 +557,74 @@ function showInput(s) {
 const big = document.getElementById("screen"), bctx = big.getContext("2d");
 const sctx = document.getElementById("small").getContext("2d");
 const img = bctx.createImageData(240, 240);
-let pending = false, painted = 0, firstReceive = 0, maxQueueMs = 0;
-let left = 240, top = 240, right = 0, bottom = 0;
+// --- paint queue: begin ---
+function createPaintQueue() {
+  const left = new Uint8Array(240).fill(240);
+  const right = new Uint8Array(240);
+  let top = 240, bottom = 0, count = 0;
+  return {
+    mark(x, y, w, h) {
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + h);
+      for (let row = y; row < y + h; row++) {
+        left[row] = Math.min(left[row], x);
+        right[row] = Math.max(right[row], x + w);
+      }
+      return ++count === 1;
+    },
+    drain(visit) {
+      const updates = count;
+      count = 0;
+      for (let row = top; row < bottom; row++) {
+        if (left[row] < right[row]) visit(row, left[row], right[row]);
+        left[row] = 240;
+        right[row] = 0;
+      }
+      top = 240;
+      bottom = 0;
+      return updates;
+    }
+  };
+}
+// --- paint queue: end ---
+let painted = 0, firstReceive = 0, maxQueueMs = 0, coalesced = 0;
 const shown = new Uint16Array(240 * 240);
+const queue = createPaintQueue();
+const bulkQueue = createPaintQueue();
+let bulkSession = null, bulkScreen = null;
 const R5 = Array.from({ length: 32 }, (_, i) => Math.round(i * 255 / 31)), G6 = Array.from({ length: 64 }, (_, i) => Math.round(i * 255 / 63));
 let bitmapMirror = 0, transport = null;
 const mirror = createMirror({
   rect(x, y, w, h) {
-    const d = img.data, s = mirror.screen;
-    for (let row = y; row < y + h; row++) {
-      const base = row * 240;
-      for (let col = x; col < x + w; col++) {
-        const p = base + col, v = s[p];
-        if (v === shown[p]) continue;
-        shown[p] = v;
-        const at = p * 4;
-        d[at] = R5[v >> 11]; d[at + 1] = G6[(v >> 5) & 63]; d[at + 2] = R5[v & 31];
-        left = Math.min(left, col); right = Math.max(right, col + 1);
-        top = Math.min(top, row); bottom = Math.max(bottom, row + 1);
-      }
+    if (!w || !h || x >= 240 || y >= 240) return;
+    w = Math.min(w, 240 - x);
+    h = Math.min(h, 240 - y);
+    if (bulkSession) {
+      bulkQueue.mark(x, y, w, h);
+      return;
     }
-    if (!pending && right > left) {
-      pending = true;
+    if (queue.mark(x, y, w, h)) {
       firstReceive = performance.now();
       requestAnimationFrame(paint);
     }
   },
+  commit() {
+    if (!bulkSession) return;
+    bulkSession.commits++;
+    bulkQueue.drain((row, from, to) => {
+      const base = row * 240;
+      bulkScreen.set(mirror.screen.subarray(base + from, base + to), base + from);
+      if (queue.mark(from, row, to - from, 1)) {
+        firstReceive = performance.now();
+        requestAnimationFrame(paint);
+      }
+    });
+  },
   input: showInput,
   hello(h) {
     transport = h.transport;
+    bulkButton.hidden = h.version < 7 || !navigator.serial || !h.on;
+    if (bulkSession && transport?.bulk) bulkSession.confirmed = true;
     const mode = h.on && h.version >= 4 ? (h.version >= 6 ? 4 : 3) : 0;
     const upgrade = mode && mode !== bitmapMirror;
     bitmapMirror = mode;
@@ -592,16 +635,28 @@ const mirror = createMirror({
     controlBtn.title = h.version < 2 ? `This ${NAME} mirrors the screen but takes no input. Update it to use Control.` : controlTitle;
   },
   remote(r) { remoteAnswer(r); },
-  gap() { askRefresh(); },
+  gap() { if (bulkSession) void stopBulk(bulkSession); else askRefresh(); },
 });
 function paint() {
-  pending = false;
+  let left = 240, top = 240, right = 0, bottom = 0;
+  const d = img.data, s = bulkScreen || mirror.screen;
+  const updates = queue.drain((row, from, to) => {
+    const base = row * 240;
+    for (let col = from; col < to; col++) {
+      const p = base + col, v = s[p];
+      if (v === shown[p]) continue;
+      shown[p] = v;
+      const at = p * 4;
+      d[at] = R5[v >> 11]; d[at + 1] = G6[(v >> 5) & 63]; d[at + 2] = R5[v & 31];
+      left = Math.min(left, col); right = Math.max(right, col + 1);
+      top = Math.min(top, row); bottom = Math.max(bottom, row + 1);
+    }
+  });
+  coalesced += Math.max(0, updates - 1);
   const w = right - left, h = bottom - top;
   if (w <= 0 || h <= 0) return;
   bctx.putImageData(img, 0, 0, left, top, w, h);
   sctx.drawImage(big, left, top, w, h, left, top, w, h);
-  left = top = 240;
-  right = bottom = 0;
   maxQueueMs = Math.max(maxQueueMs, performance.now() - firstReceive);
   painted++;
 }
@@ -635,7 +690,71 @@ function say(t, state) {
   statusEl.classList.toggle("err", state === "err");
   dot.className = "dot" + (state === "on" ? " on" : state === "wait" ? " wait" : "");
 }
+const bulkButton = document.getElementById('bulk-connect');
 function send(op) { try { outPort?.send(mrRequest(op)); } catch { /* the port went away: the state change says so */ } }
+async function stopBulk(session) {
+  if (bulkSession !== session) return;
+  bulkSession = null;
+  bulkScreen = null;
+  bulkQueue.drain(() => {});
+  queue.drain(() => {});
+  mirror.resync();
+  send(6);
+  send(bitmapMirror || 2);
+  bulkButton.textContent = 'Use USB bulk Mirror';
+  await session.reader.cancel().catch(() => {});
+}
+bulkButton.addEventListener('click', async () => {
+  if (bulkSession) { await stopBulk(bulkSession); return; }
+  bulkButton.disabled = true;
+  let port, reader, session;
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200, bufferSize: 16384 });
+    await port.setSignals({ dataTerminalReady: true });
+    reader = port.readable.getReader();
+    session = { reader, confirmed: false, commits: 0 };
+    queue.drain(() => {});
+    bulkSession = session;
+    bulkScreen = shown.slice();
+    mirror.resync();
+    send(5);
+    bulkButton.textContent = 'Use MIDI Mirror';
+    bulkButton.disabled = false;
+    window.setTimeout(() => {
+      if (bulkSession === session && !session.confirmed) void stopBulk(session);
+    }, 2500);
+    // Serial chunks need not coincide with packets. Keep their partial bytes
+    // separate from complete SysEx control replies arriving through Web MIDI.
+    let packet = [];
+    while (bulkSession === session) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (const byte of value) {
+        if (byte === 0xF0) packet = [byte];
+        else if (packet.length) {
+          packet.push(byte);
+          if (byte === 0xF7) {
+            lastHeard = performance.now();
+            mirror.feed(packet);
+            packet = [];
+            if (bulkSession !== session) break;
+          } else if (packet.length > 2048) {
+            void stopBulk(session);
+            break;
+          }
+        }
+      }
+    }
+  } catch (error) {
+    say('USB bulk Mirror could not connect. ' + error.message, 'err');
+  } finally {
+    if (session && bulkSession === session) await stopBulk(session);
+    reader?.releaseLock();
+    if (port?.readable || port?.writable) await port.close().catch(() => {});
+    bulkButton.disabled = false;
+  }
+});
 function askRefresh() {
   const t = performance.now();
   if (t - lastAsk < 1000) return;
@@ -849,19 +968,23 @@ byRole.forEach((k, r) => {                             // a knob: one detent a w
 });
 
 // keep-alive (the FM-1 stops after 6 s without one), reconnection, the numbers
-let lastBytes = 0, lastPainted = 0;
+let lastBytes = 0, lastPainted = 0, lastBulk = null, lastCommits = 0;
 setInterval(() => {
   if (!outPort) return;
   const quiet = performance.now() - lastHeard;
+  if (bulkSession && quiet > 4000) void stopBulk(bulkSession);
   if (quiet > 4000) { heardHello = false; mirror.resync(); bitmapMirror = 0; send(2); say(`No answer. Is ${NAME} running? Asking again...`, "wait"); }
-  else { send(1); if (heardHello) say(`Mirroring ${(inPort || studioPort)?.name || NAME}.`, "on"); }
+  else { send(1); if (heardHello) say(bulkSession?.confirmed ? "Mirroring over USB bulk." : `Mirroring ${(inPort || studioPort)?.name || NAME}.`, "on"); }
 }, 2000);
 setInterval(() => {
   const b = mirror.stats.bytes - lastBytes, f = painted - lastPainted;
   lastBytes = mirror.stats.bytes; lastPainted = painted;
+  const commits = bulkSession ? bulkSession.commits - (lastBulk === bulkSession ? lastCommits : 0) : 0;
+  lastBulk = bulkSession;
+  lastCommits = bulkSession?.commits || 0;
   /* fixed width: the bar never reflows as the numbers change */
   nums.textContent = `${String(f).padStart(2, "\u2007")} updates/s · ${(b / 1024).toFixed(1).padStart(5, "\u2007")} kB/s`;
-  nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}.`;
+  nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}. Rectangle updates merged before paint ${coalesced}.${bulkSession ? ` Bulk commits this interval ${commits}.` : ''}`;
   if (transport) nums.title += ` USB pending ${transport.queued} B, peak ${transport.peak} B, rejected packets ${transport.drops}, gated blits ${transport.busyBlits}.`;
   maxQueueMs = 0;
 }, 1000);

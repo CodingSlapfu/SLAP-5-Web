@@ -2,7 +2,7 @@ name: Verify published TESTING site
 on:
   push:
     branches: [main]
-    paths: ['release.json', 'sound-names.json', '.github/workflows/verify-testing-site.yml']
+    paths: ['release.json', 'sound-names.json', 'index.html', 'manual.html', 'screens/**', '.github/workflows/verify-testing-site.yml']
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,9 @@ jobs:
           ready=0
           for i in $(seq 1 30); do
             if curl -fsSL --max-time 8 "$base/release.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s release.json "$live" &&
-                 curl -fsSL --max-time 8 "$base/sound-names.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s sound-names.json "$live"; then
+                 curl -fsSL --max-time 8 "$base/sound-names.json?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s sound-names.json "$live" &&
+                 curl -fsSL --max-time 8 "$base/index.html?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s index.html "$live" &&
+                 curl -fsSL --max-time 8 "$base/manual.html?verify=$GITHUB_RUN_ID-$i" -o "$live" && cmp -s manual.html "$live"; then
               ready=1
               break
             fi
@@ -27,6 +29,12 @@ jobs:
           version=$(jq -r .version release.json)
           for file in index.html release.json flash.html flash.js "SLAP-5-$version.fwsc" studio.html studio.css studio.js project.mjs emulator/app.wasm emulator/app_worklet.js studio-engine/app.wasm studio-engine/app_worklet.js mirror/index.html identity.css manual.html emulator/index.html visitor-stats.js sound-names.json native-song-backups.mjs native-song-zip.mjs native-song-reader.mjs flash-release.mjs flash-transport.mjs "SHA256SUMS-$version"; do
             curl -fsSL --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
+            cmp "$file" "$live"
+            echo "Verified $file"
+          done
+          grep -Fq '<figure class="hero-screen"><img src="screens/looper-jungle-240.png"' index.html
+          for file in $(grep -oE 'screens/[A-Za-z0-9._-]+\.png' index.html | sort -u); do
+            curl -fsSL --retry 2 --max-time 20 "$base/$file?verify=$GITHUB_RUN_ID" -o "$live"
             cmp "$file" "$live"
             echo "Verified $file"
           done

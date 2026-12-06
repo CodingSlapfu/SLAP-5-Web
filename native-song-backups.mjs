@@ -75,7 +75,8 @@ function setBusy(value) {
   slots.disabled = value || !archive.length;
   save.disabled = value || !archive.length;
   editSong.disabled = value || slots.value === 'all' || !archive.length;
-  appendSong.disabled = editSong.disabled;
+  appendSong.disabled = value || !archive.length;
+  appendSong.textContent = slots.value === 'all' ? 'Add all slots as scenes' : 'Add slot as scene';
   restore.disabled = editSong.disabled || !restoreAvailable();
   restoreBank.disabled = value || !archive.length || !restoreAvailable();
   writeScene.disabled = value || !restoreAvailable();
@@ -144,36 +145,41 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
   restoreBank.addEventListener('click', async () => {
     if (busy || !available() || !archive.length) return;
     const device = session();
+    const selectedArchive = archive;
     const current = bankRestore;
-    if (current && (current.device !== device || current.archive !== archive)) bankRestore = undefined;
+    if (current && (current.device !== device || current.archive !== selectedArchive)) {
+      bankRestore = undefined;
+      restoreBank.textContent = 'Restore saved bank';
+    }
     setBusy(true);
     try {
       if (!bankRestore) {
         status.textContent = 'Reading existing FM-1 slots before bank restoration…';
         const original = await read();
-        if (session() !== device) throw new Error('FM-1 connection changed.');
+        if (session() !== device || archive !== selectedArchive) throw new Error('FM-1 connection or archive changed.');
         const originals = new Map(original.map(song => [song.slot, song.bytes]));
-        const pending = archive.filter(song => !equalBytes(originals.get(song.slot), song.bytes))
+        const pending = selectedArchive.filter(song => !equalBytes(originals.get(song.slot), song.bytes))
           .sort((a, b) => a.slot - b.slot);
         if (!pending.length) {
           restoreBank.textContent = 'Restore saved bank';
           status.textContent = 'All archive slots already match this FM-1. No writes needed.';
           return;
         }
-        const unchanged = archive.length - pending.length;
+        const unchanged = selectedArchive.length - pending.length;
         await downloadSongs(original, 'slap5-before-bank-restore.zip', true);
+        if (session() !== device || archive !== selectedArchive) throw new Error('FM-1 connection or archive changed.');
         if (!confirm(`Confirm the original bank ZIP downloaded. Restore slots ${pending.map(song => song.slot).join(', ')}? ${unchanged} matching slots will be skipped.`)) {
           status.textContent = 'Bank restore canceled.';
           return;
         }
-        bankRestore = { device, archive, originals, pending };
+        bankRestore = { device, archive: selectedArchive, originals, pending };
         status.textContent = `On the FM-1, arm slot ${bankRestore.pending[0].slot}. Press Restore next slot when ready.`;
         restoreBank.textContent = 'Restore next slot';
         return;
       }
       const next = bankRestore.pending[0];
       const [old] = await read(next.slot);
-      if (session() !== device) throw new Error('FM-1 connection changed.');
+      if (session() !== device || archive !== selectedArchive) throw new Error('FM-1 connection or archive changed.');
       const expected = bankRestore.originals.get(next.slot);
       if (old ? !equalBytes(expected, old.bytes) : expected !== undefined)
         throw new Error(`Slot ${next.slot} changed. Restart from a fresh bank backup.`);
@@ -209,13 +215,30 @@ export function connectNativeRestore({ available, session, read, write, encodeSc
 
 slots.addEventListener('change', () => setBusy(busy));
 
-export function connectNativeSongEditor(importSong) {
+export function connectNativeSongEditor(importSong, importBank) {
+  async function origin(song) {
+    return { slot: song.slot, sha256: await nativeDigest(song.bytes) };
+  }
   const open = append => async () => {
+    if (append && slots.value === 'all') {
+      if (busy || !archive.length) return;
+      setBusy(true);
+      try {
+        const songs = await Promise.all(archive.slice().sort((a, b) => a.slot - b.slot)
+          .map(async entry => ({ bytes: entry.bytes, origin: await origin(entry) })));
+        status.textContent = await importBank(songs);
+      } catch (error) {
+        status.textContent = `Could not add the bank. ${error.message}`;
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const song = archive.find(item => String(item.slot) === slots.value);
     if (!song || busy) return;
     setBusy(true);
     try {
-      status.textContent = await importSong(song.bytes, { slot: song.slot, sha256: await nativeDigest(song.bytes) }, append);
+      status.textContent = await importSong(song.bytes, await origin(song), append);
     } catch (error) {
       status.textContent = `Could not edit native slot. ${error.message}`;
     } finally {

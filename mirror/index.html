@@ -92,6 +92,12 @@ html.studio-screen, .studio-screen body, .studio-screen main {
 .studio-screen .stage { display: grid; place-items: center; width: 100%; height: 100%; margin: 0; padding: 0; }
 .studio-screen .big { display: grid; place-items: center; width: 100%; height: 100%; margin: 0; }
 .studio-screen #screen { width: min(100cqw, 100cqh) !important; height: auto; margin: 0; border: 0; border-radius: 0; box-shadow: none; image-rendering: pixelated; }
+.studio-screen main > .bar {
+  display: flex; position: absolute; top: .4rem; right: .4rem; margin: 0; padding: 0;
+  width: auto; border: 0; background: transparent; z-index: 1;
+}
+.studio-screen .bar > :not(#bulk-connect), .studio-screen #bulk-connect[hidden] { display: none; }
+.studio-screen #bulk-connect { padding: .3rem .55rem; font-size: .82rem; background: #101923; }
 </style>
 <script>if (new URLSearchParams(location.search).has("screen")) document.documentElement.classList.add("studio-screen");</script>
 <link rel="stylesheet" href="../fonts/slap-block.css"><link rel="stylesheet" href="../identity.css"></head>
@@ -108,7 +114,7 @@ html.studio-screen, .studio-screen body, .studio-screen main {
   <span class="dot" id="dot" aria-hidden="true"></span>
   <span id="status" role="status" aria-live="polite">Not connected.</span>
   <button id="connect" class="primary" type="button">Connect</button>
-  <button id="bulk-connect" type="button" hidden>Use USB bulk Mirror</button>
+  <button id="bulk-connect" type="button" aria-pressed="false" hidden>Use USB bulk Mirror</button>
   <label>In <select id="inSel" aria-label="MIDI input (from the FM-1)"></select></label>
   <label>Out <select id="outSel" aria-label="MIDI output (to the FM-1)"></select></label>
   <span class="zoom" role="group" aria-label="Screen size">
@@ -205,7 +211,7 @@ const mrHash = (c) => (Math.imul(c, 40503) >>> 10) & 63;
 function createMirror(on = {}) {
   const screen = new Uint16Array(240 * 240);
   const stats = { bytes: 0, frames: 0, rects: 0, fills: 0, inputs: 0, bad: 0, gaps: 0 };
-  let buf = [], inSx = false, seq = -1;
+  let seq = -1;
   function rect(b) {
     const x = b[0], y = b[1], w = b[2], h = b[3], total = w * h, cache = new Uint16Array(64);
     let i = 5, p = 0, cur = 0;
@@ -284,17 +290,34 @@ function createMirror(on = {}) {
       on.remote?.({ seq: b[0], op: b[1], ok: !!b[2] });
     }
   }
-  function feed(data) {
-    for (const v of data) {
-      stats.bytes++;
-      if (v === 0xF0) { inSx = true; buf = []; }
-      else if (!inSx || v >= 0xF8) continue;                          // (real-time bytes may come inside a SysEx)
-      else if (v === 0xF7) { inSx = false; frame(buf); }
-      else if (v & 0x80) inSx = false;                                // a status byte: that SysEx is cut
-      else buf.push(v);
-    }
+  // MIDI control packets and serial screen chunks may arrive interleaved.
+  function channel() {
+    let open = false;
+    const packet = [];
+    return (data, active, overflow) => {
+      let completed = 0;
+      for (let i = 0; i < data.length; i++) {
+        const byte = data[i];
+        stats.bytes++;
+        if (byte === 0xF0) { open = true; packet.length = 0; }
+        else if (!open || byte >= 0xF8) continue;
+        else if (byte === 0xF7) {
+          open = false;
+          frame(packet);
+          completed++;
+          if (active && !active()) break;
+        } else if (byte & 0x80) open = false;
+        else if (packet.length >= 2048) {
+          open = false;
+          stats.bad++;
+          overflow?.();
+          if (active && !active()) break;
+        } else packet.push(byte);
+      }
+      return completed;
+    };
   }
-  return { feed, screen, stats, resync() { seq = -1; } };
+  return { feed: channel(), channel, screen, stats, resync() { seq = -1; } };
 }
 // --- decoder: end ---
 
@@ -592,6 +615,7 @@ const shown = new Uint16Array(240 * 240);
 const queue = createPaintQueue();
 const bulkQueue = createPaintQueue();
 let bulkSession = null, bulkScreen = null;
+const screenOnly = document.documentElement.classList.contains('studio-screen');
 const R5 = Array.from({ length: 32 }, (_, i) => Math.round(i * 255 / 31)), G6 = Array.from({ length: 64 }, (_, i) => Math.round(i * 255 / 63));
 let bitmapMirror = 0, transport = null;
 const mirror = createMirror({
@@ -628,7 +652,7 @@ const mirror = createMirror({
   input: showInput,
   hello(h) {
     transport = h.transport;
-    bulkButton.hidden = h.version < 7 || !navigator.serial || !h.on;
+    bulkButton.hidden = h.version < 7 || !navigator.serial || !h.on || (inStudio && !studioPort);
     if (bulkSession && transport?.bulk) bulkSession.confirmed = true;
     else if (bulkSession?.confirmed) void stopBulk(bulkSession);
     const mode = h.on && h.version >= 4 ? (h.version >= 6 ? 4 : 3) : 0;
@@ -662,13 +686,13 @@ function paint() {
   const w = right - left, h = bottom - top;
   if (w <= 0 || h <= 0) return;
   bctx.putImageData(img, 0, 0, left, top, w, h);
-  sctx.drawImage(big, left, top, w, h, left, top, w, h);
+  if (!screenOnly) sctx.drawImage(big, left, top, w, h, left, top, w, h);
   maxQueueMs = Math.max(maxQueueMs, performance.now() - firstReceive);
   painted++;
 }
 for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
 bctx.putImageData(img, 0, 0);
-sctx.drawImage(big, 0, 0);
+if (!screenOnly) sctx.drawImage(big, 0, 0);
 
 document.querySelectorAll("[data-zoom]").forEach((b) => b.addEventListener("click", () => {
   const z = +b.dataset.zoom;
@@ -708,6 +732,7 @@ async function stopBulk(session) {
   send(6);
   send(bitmapMirror || 2);
   bulkButton.textContent = 'Use USB bulk Mirror';
+  bulkButton.setAttribute('aria-pressed', 'false');
   await session.reader.cancel().catch(() => {});
 }
 bulkButton.addEventListener('click', async () => {
@@ -726,31 +751,18 @@ bulkButton.addEventListener('click', async () => {
     mirror.resync();
     send(5);
     bulkButton.textContent = 'Use MIDI Mirror';
+    bulkButton.setAttribute('aria-pressed', 'true');
     bulkButton.disabled = false;
     window.setTimeout(() => {
       if (bulkSession === session && !session.confirmed) void stopBulk(session);
     }, 2500);
-    // Serial chunks need not coincide with packets. Keep their partial bytes
-    // separate from complete SysEx control replies arriving through Web MIDI.
-    let packet = [];
+    const feedSerial = mirror.channel();
+    const active = () => bulkSession === session;
+    const overflow = () => { void stopBulk(session); };
     while (bulkSession === session) {
       const { value, done } = await reader.read();
-      if (done) break;
-      for (const byte of value) {
-        if (byte === 0xF0) packet = [byte];
-        else if (packet.length) {
-          packet.push(byte);
-          if (byte === 0xF7) {
-            lastHeard = performance.now();
-            mirror.feed(packet);
-            packet = [];
-            if (bulkSession !== session) break;
-          } else if (packet.length > 2048) {
-            void stopBulk(session);
-            break;
-          }
-        }
-      }
+      if (done || !active()) break;
+      if (feedSerial(value, active, overflow)) lastHeard = performance.now();
     }
   } catch (error) {
     say('USB bulk Mirror could not connect. ' + error.message, 'err');
@@ -845,14 +857,18 @@ if (inStudio) {
   outSel.closest("label").hidden = true;
   const disconnect = () => {
     if (control) setControl(false);
+    if (bulkSession) void stopBulk(bulkSession);
+    bulkButton.hidden = true;
     send(0);
     outPort = null;
+    studioPort = null;
     heardHello = false;
     controlBtn.disabled = true;
     say("Studio disconnected. Verify the FM-1 and reopen the mirror.", "wait");
   };
   if (parent !== window && parent.location.origin === location.origin) {
     studioPort = parent.connectStudioMirror?.(window, data => {
+      if (!studioPort) return;
       lastHeard = performance.now();
       mirror.feed(data);
     }, disconnect);
@@ -996,6 +1012,7 @@ setInterval(() => {
   nums.textContent = `${String(rate).padStart(2, "\u2007")} ${bulkSession ? "commits" : "updates"}/s · ${(b * 1000 / (1024 * elapsed)).toFixed(1).padStart(5, "\u2007")} kB/s`;
   nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}. Rectangle updates merged before paint ${coalesced}.${bulkSession ? ` Bulk commits this interval ${commits}, longest device commit gap ${bulkSession.maxGapMs} ms.` : ''}`;
   if (transport) nums.title += ` USB pending ${transport.queued} B, peak ${transport.peak} B, rejected packets ${transport.drops}, gated blits ${transport.busyBlits}.`;
+  if (screenOnly) bulkButton.title = nums.title;
   maxQueueMs = 0;
   if (bulkSession) bulkSession.maxGapMs = 0;
 }, 1000);

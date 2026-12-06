@@ -658,7 +658,7 @@ function nativeSongRequest(session, op, args = []) {
   const check = ~body.reduce((sum, v) => sum + v, 0) & 255;
   return new Promise((resolve, reject) => {
     const packet = [0xf0, ...pack7([0, 0x59, 0x58, body.length & 255, body.length >>> 8, 0, ...body, check]), 0xf7];
-    const retryable = op === 0 || op === 2 || op === 4;
+    const retryable = op === 0 || op === 2 || op === 4 || op === 9;
     let attempts = 0, timer;
     function transmit() {
       if (verifiedOutput() !== session.output) { finish(null); return; }
@@ -695,13 +695,14 @@ function nativeSongRequest(session, op, args = []) {
 
 // Only share an already recalled native sound state when all instrument
 // settings match. Sequencer data, clock and level/pan are streamed separately.
-function nativeSoundKey(project, includeFx = true) {
+function nativeSoundKey(project, includeFx = true, includeExpression = true) {
   const sorted = value => value && typeof value === 'object' && !Array.isArray(value) ?
     Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
   return JSON.stringify(sorted({
     drumFilters: project.drumFilters, mixer: project.mixer, metronome: project.metronome,
     tracks: project.tracks.map(part => {
-      const { patch, envelope, harmony, lfo, ...voice } = part.nativeVoice ?? {};
+      const { patch, envelope, harmony, lfo, expression, ...voice } = part.nativeVoice ?? {};
+      if (includeExpression && expression !== undefined) voice.expression = expression;
       return [sorted(includeFx ? { ...voice, harmony, lfo } : voice), part.timbre, part.fmEnvelopes, includeFx ? part.fx : null];
     }),
   }));
@@ -716,6 +717,37 @@ function nativeSceneProgram(project) {
         (part.mix & modernSynth ? 1 : 0) | (part.mix & advancedSynth ? 2 : 0)];
     }),
   ];
+}
+
+function nativeSceneCapabilities(scenes, sourceCount, firmware) {
+  const first = scenes[0].project;
+  const modern = firmware >= 75000187;
+  const sceneFxSupported = firmware >= 75000188;
+  const expressionCandidate = firmware >= 75000193;
+  const programsAvailable = scenes.every(({ project }) =>
+    project.tracks.slice(0, 4).every(part => part.nativeVoice) &&
+    (!sceneFxSupported || project.tracks.every(part => part.fx)));
+  const matches = scenes.every(({ project }) =>
+    nativeSoundKey(project, !sceneFxSupported, !expressionCandidate) ===
+      nativeSoundKey(first, !sceneFxSupported, !expressionCandidate));
+  const programSupported = modern && programsAvailable && matches;
+  if (sourceCount > 1 && !programSupported)
+    return { error: 'Native playback across saved loops requires matching custom sound controls and complete native sound settings.' };
+  if (!matches)
+    return { error: 'Native scenes require matching custom controls. Preview offline to hear those differences.' };
+  const mixKey = project => project.tracks.map(part => part.mix >>> 8 & 65535).join(',');
+  const varyingMix = scenes.some(({ project }) => mixKey(project) !== mixKey(first));
+  const automation = scenes.some(scene => scene.automation?.length);
+  const expressionKey = project => project.tracks.slice(0, 4).map(part => part.nativeVoice?.expression ?? 0).join(',');
+  const expressionRequired = expressionCandidate &&
+    scenes.some(({ project }) => expressionKey(project) !== expressionKey(first));
+  if (expressionRequired && !programSupported)
+    return { error: 'Reimport complete native sound settings to stream expression changes.' };
+  if (!modern && (varyingMix || automation))
+    return { error: 'This FM-1 firmware cannot play scene mix settings. Update firmware or preview offline.' };
+  return { programSupported, sceneFxSupported, clockSupported: modern,
+    ...(expressionRequired ? { expressionRequired } : {}),
+    mixSupported: modern && (sourceCount > 1 || varyingMix || automation) };
 }
 
 function nativeSceneMix(scene, bar) {
@@ -762,15 +794,25 @@ function nativeStep(session, absolute) {
     ...scene.project.tracks.slice(0, 4).flatMap(part => [part.nativeVoice.harmony, part.nativeVoice.lfo].flatMap(bytes)),
     ...scene.project.tracks.flatMap(part => part.fx.flatMap(bytes))
   ] : [];
+  const expression = session.expressionSupported && fx.length ?
+    scene.project.tracks.slice(0, 4).flatMap(part => bytes(part.nativeVoice.expression ?? 0)) : [];
   return [absolute & 255, absolute >>> 8 & 255, flags,
     words.length / 8 | (program.length ? 128 : 0) | (fx.length ? 64 : 0),
-    ...automation, ...clock, ...program, ...fx, ...words];
+    ...automation, ...clock, ...program, ...fx, ...expression, ...words];
 }
 
 async function serveNativeSong(session) {
   let cursor = 0;
   try {
     await nativeSongRequest(session, 0);
+    if (session.probeExpression) {
+      try {
+        await nativeSongRequest(session, 8);
+        session.expressionSupported = true;
+      } catch (error) {
+        if (session.expressionRequired || verifiedOutput() !== session.output) throw error;
+      }
+    }
     const sources = new Map();
     for (const { slot, sha256 } of session.origins ?? [session.origin]) {
       if (session.stop) return;
@@ -798,7 +840,9 @@ async function serveNativeSong(session) {
       while (!session.stop && progress.state <= 2 && cursor - progress.read < 8 && (session.loop || cursor < session.total)) {
         if (cursor >= 65520 && !session.wrapSupported)
           throw new Error('This FM-1 firmware reached its native session step limit. Restart playback.');
-        progress = await nativeSongRequest(session, 2, nativeStep(session, cursor++));
+        const packet = nativeStep(session, cursor++);
+        const op = session.expressionSupported && (packet[3] & 64) ? 9 : 2;
+        progress = await nativeSongRequest(session, op, packet);
       }
       if (session.stop) break;
       if (progress.state === 1) progress = await nativeSongRequest(session, 3);
@@ -884,26 +928,19 @@ $('song-play').onclick = () => {
     }
     origins.set(source.slot, source);
   }
-  const mixSupported = verifiedFm1?.version >= 75000187;
-  const sceneFxSupported = verifiedFm1?.version >= 75000188;
-  if (origins.size > 1 && (!mixSupported ||
-      scenes.some(({ project }) => nativeSoundKey(project, !sceneFxSupported) !== nativeSoundKey(scenes[0].project, !sceneFxSupported) ||
-        project.tracks.slice(0, 4).some(part => !part.nativeVoice)))) {
-    $('song-position').textContent = 'Native playback across saved loops requires matching FX and custom sound controls.';
+  const capabilities = nativeSceneCapabilities(scenes, origins.size, verifiedFm1?.version);
+  if (capabilities.error) {
+    $('song-position').textContent = capabilities.error;
     return;
   }
-  if (!mixSupported && scenes.some(scene => scene.project.bpm !== scenes[0].project.bpm ||
+  if (!capabilities.clockSupported && scenes.some(scene => scene.project.bpm !== scenes[0].project.bpm ||
       scene.project.swing !== scenes[0].project.swing)) {
     $('song-position').textContent = 'FM-1 playback requires shared tempo and swing.';
     return;
   }
-  if (!mixSupported && scenes.some(scene => scene.automation?.length)) {
-    $('song-position').textContent = 'This FM-1 firmware does not support native mix automation.';
-    return;
-  }
   nativeSong = { output, origin, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off', wrapSupported: verifiedFm1?.version >= 75000187,
-    origins: [...origins.values()], clockSupported: mixSupported, sceneFxSupported, programSupported: mixSupported && origins.size > 1,
-    mixSupported: mixSupported && (origins.size > 1 || scenes.some(scene => scene.automation?.length)) };
+    origins: [...origins.values()], ...capabilities,
+    probeExpression: capabilities.programSupported && verifiedFm1.version >= 75000193 };
   songPlaying = true;
   $('song-position').textContent = 'Checking saved FM-1 source · keep transport stopped';
   draw();
@@ -1041,11 +1078,41 @@ function requestNativeSong(command, fields) {
       nativeImport = undefined;
       reject(new Error('The Studio audio engine did not answer.'));
     }, 5000);
-    nativeImport = { id, resolve, reject, timer, origin: fields.origin, append: fields.append };
+    nativeImport = { id, resolve, reject, timer, origin: fields.origin, append: fields.append, decodeOnly: fields.decodeOnly };
     send(command, { ...fields, id });
   });
 }
-connectNativeSongEditor((bytes, origin, append) => requestNativeSong('import-native-song', { bytes, origin, append, mixer: project?.mixer }));
+function sceneFromNative(project, origin) {
+  const bars = Math.max(1, ...project.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
+  return { name: `FM-1 Slot ${origin.slot}`, bars, repeats: 1, project };
+}
+
+connectNativeSongEditor(
+  (bytes, origin, append) => requestNativeSong('import-native-song', { bytes, origin, append, mixer: project?.mixer }),
+  async songs => {
+    if (!arrangement || arrangement.scenes.length + songs.length > 16)
+      throw new Error('Song Mode supports up to 16 scenes.');
+    const target = arrangement;
+    const selected = sceneIndex;
+    const previous = target.scenes.slice();
+    const scenes = [];
+    try {
+      for (const { bytes, origin } of songs) {
+        const imported = await requestNativeSong('import-native-song', { bytes, origin, decodeOnly: true, mixer: project?.mixer });
+        scenes.push(sceneFromNative(imported, origin));
+      }
+      if (target !== arrangement || selected !== sceneIndex || previous.length !== target.scenes.length ||
+          previous.some((scene, index) => scene !== target.scenes[index]))
+        throw new Error('The arrangement changed while importing. Open the bank again.');
+    } catch (error) {
+      if (project) send('project', { project });
+      throw error;
+    }
+    arrangement.scenes.splice(++sceneIndex, 0, ...scenes);
+    activateScene();
+    return `Added ${scenes.length} editable FM-1 scenes in slot order.`;
+  }
+);
 
 const projectKey = 'slap-5-project';
 function sync({ filtersOnly = false } = {}) {
@@ -2420,10 +2487,10 @@ $('start').addEventListener('click', async () => {
         try {
           if (!data.result) throw new Error('The firmware decoder rejected the saved song.');
           const next = validateProject({ ...data.project, nativeOrigin: request.origin });
+          if (request.decodeOnly) { request.resolve(next); return; }
           if (request.append || !arrangement.scenes.length) {
             if (arrangement.scenes.length >= 16) throw new Error('Song Mode supports up to 16 scenes.');
-            const bars = Math.max(1, ...next.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
-            arrangement.scenes.splice(++sceneIndex, 0, { name: `FM-1 Slot ${request.origin.slot}`, bars, repeats: 1, project: next });
+            arrangement.scenes.splice(++sceneIndex, 0, sceneFromNative(next, request.origin));
             stateBefore = request.append ? [] : [project];
           } else {
             stateBefore.push(project);

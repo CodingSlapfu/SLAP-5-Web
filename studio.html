@@ -159,6 +159,14 @@
       <label>FM-1 first MIDI channel <input id="midi-base" type="number" min="1" max="12" value="1"></label>
       <button id="midi-mix" type="button" disabled>Send levels and pans</button>
       <button id="midi-read-mix" type="button" disabled>Read levels and pans</button>
+      <details>
+        <summary>USB MIDI clock bridge</summary>
+        <label>Clock source <select id="clock-input" disabled><option value="">Select source</option></select></label>
+        <label>Clock destination <select id="clock-output" disabled><option value="">Select destination</option></select></label>
+        <button id="clock-toggle" type="button" disabled>Start clock bridge</button>
+        <output id="clock-status" aria-live="polite"></output>
+        <small>Connect both devices over USB. Use internal clock on the source and external USB MIDI clock on the destination.</small>
+      </details>
       <small>Verify the FM-1 and enable custom MIDI RX and CC RX on the hardware. Match the first MIDI channel.</small>
       <output id="take-state" aria-live="polite"></output>
       <div id="take-keys" class="settings" aria-label="Performance keys"></div>

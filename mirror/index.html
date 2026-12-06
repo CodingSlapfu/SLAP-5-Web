@@ -96,8 +96,10 @@ html.studio-screen, .studio-screen body, .studio-screen main {
   display: flex; position: absolute; top: .4rem; right: .4rem; margin: 0; padding: 0;
   width: auto; border: 0; background: transparent; z-index: 1;
 }
-.studio-screen .bar > :not(#bulk-connect), .studio-screen #bulk-connect[hidden] { display: none; }
+.studio-screen .bar > :not(#bulk-connect):not(#nums), .studio-screen #bulk-connect[hidden] { display: none; }
 .studio-screen #bulk-connect { padding: .3rem .55rem; font-size: .82rem; background: #101923; }
+.studio-screen #nums { min-width: 0; padding: .15rem .4rem; background: #101923; font-size: .72rem; }
+.studio-screen #bulk-connect[hidden] ~ #nums, .studio-screen #nums:empty { display: none; }
 </style>
 <script>if (new URLSearchParams(location.search).has("screen")) document.documentElement.classList.add("studio-screen");</script>
 <link rel="stylesheet" href="../fonts/slap-block.css"><link rel="stylesheet" href="../identity.css"></head>
@@ -738,12 +740,17 @@ async function stopBulk(session) {
 bulkButton.addEventListener('click', async () => {
   if (bulkSession) { await stopBulk(bulkSession); return; }
   bulkButton.disabled = true;
-  let port, reader, session;
+  let port, reader, session, receiveBuffer;
   try {
     port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200, bufferSize: 16384 });
     await port.setSignals({ dataTerminalReady: true });
-    reader = port.readable.getReader();
+    try {
+      reader = port.readable.getReader({ mode: 'byob' });
+      receiveBuffer = new Uint8Array(16384);
+    } catch {
+      reader = port.readable.getReader();
+    }
     session = { reader, confirmed: false, commits: 0, lastDeviceMs: null, maxGapMs: 0 };
     queue.drain(() => {});
     bulkSession = session;
@@ -760,9 +767,10 @@ bulkButton.addEventListener('click', async () => {
     const active = () => bulkSession === session;
     const overflow = () => { void stopBulk(session); };
     while (bulkSession === session) {
-      const { value, done } = await reader.read();
+      const { value, done } = await (receiveBuffer ? reader.read(receiveBuffer) : reader.read());
       if (done || !active()) break;
       if (feedSerial(value, active, overflow)) lastHeard = performance.now();
+      if (receiveBuffer) receiveBuffer = new Uint8Array(value.buffer);
     }
   } catch (error) {
     say('USB bulk Mirror could not connect. ' + error.message, 'err');
@@ -1009,7 +1017,8 @@ setInterval(() => {
   lastCommits = bulkSession?.commits || 0;
   /* fixed width: the bar never reflows as the numbers change */
   const rate = Math.round((bulkSession ? commits : f) * 1000 / elapsed);
-  nums.textContent = `${String(rate).padStart(2, "\u2007")} ${bulkSession ? "commits" : "updates"}/s · ${(b * 1000 / (1024 * elapsed)).toFixed(1).padStart(5, "\u2007")} kB/s`;
+  nums.textContent = screenOnly ? (heardHello ? `${rate} ${bulkSession ? "frames" : "updates"}/s` : "") :
+    `${String(rate).padStart(2, "\u2007")} ${bulkSession ? "commits" : "updates"}/s · ${(b * 1000 / (1024 * elapsed)).toFixed(1).padStart(5, "\u2007")} kB/s`;
   nums.title = `Changed display updates. Longest receive-to-paint wait ${maxQueueMs.toFixed(1)} ms. Sequence gaps ${mirror.stats.gaps}. Rectangle updates merged before paint ${coalesced}.${bulkSession ? ` Bulk commits this interval ${commits}, longest device commit gap ${bulkSession.maxGapMs} ms.` : ''}`;
   if (transport) nums.title += ` USB pending ${transport.queued} B, peak ${transport.peak} B, rejected packets ${transport.drops}, gated blits ${transport.busyBlits}.`;
   if (screenOnly) bulkButton.title = nums.title;

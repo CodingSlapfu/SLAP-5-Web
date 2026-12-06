@@ -7,6 +7,7 @@ import { connectNativeRestore, connectNativeSongEditor, readNativeBackups, refre
 import { nativeDigest } from './native-song-backups.mjs';
 import { crc32 } from './native-song-zip.mjs';
 import { createSongReader } from './native-song-reader.mjs';
+import { createClockBridge } from './midi-clock-bridge.mjs';
 
 const $ = id => document.getElementById(id);
 const colors = ['#00d8ff', '#b56aff', '#ff922e', '#f4e52e', '#2df078'];
@@ -658,7 +659,7 @@ function nativeSongRequest(session, op, args = []) {
   const check = ~body.reduce((sum, v) => sum + v, 0) & 255;
   return new Promise((resolve, reject) => {
     const packet = [0xf0, ...pack7([0, 0x59, 0x58, body.length & 255, body.length >>> 8, 0, ...body, check]), 0xf7];
-    const retryable = op === 0 || op === 2 || op === 4 || op === 9;
+    const retryable = op === 0 || op === 2 || op === 4 || op === 9 || op === 10 || op === 11;
     let attempts = 0, timer;
     function transmit() {
       if (verifiedOutput() !== session.output) { finish(null); return; }
@@ -695,7 +696,7 @@ function nativeSongRequest(session, op, args = []) {
 
 // Only share an already recalled native sound state when all instrument
 // settings match. Sequencer data, clock and level/pan are streamed separately.
-function nativeSoundKey(project, includeFx = true, includeExpression = true) {
+function nativeSoundKey(project, includeFx = true, includeExpression = true, includeSynth = true) {
   const sorted = value => value && typeof value === 'object' && !Array.isArray(value) ?
     Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
   return JSON.stringify(sorted({
@@ -703,7 +704,8 @@ function nativeSoundKey(project, includeFx = true, includeExpression = true) {
     tracks: project.tracks.map(part => {
       const { patch, envelope, harmony, lfo, expression, ...voice } = part.nativeVoice ?? {};
       if (includeExpression && expression !== undefined) voice.expression = expression;
-      return [sorted(includeFx ? { ...voice, harmony, lfo } : voice), part.timbre, part.fmEnvelopes, includeFx ? part.fx : null];
+      return [sorted(includeFx ? { ...voice, harmony, lfo } : voice),
+        includeSynth ? part.timbre : null, includeSynth ? part.fmEnvelopes : null, includeFx ? part.fx : null];
     }),
   }));
 }
@@ -724,12 +726,13 @@ function nativeSceneCapabilities(scenes, sourceCount, firmware) {
   const modern = firmware >= 75000187;
   const sceneFxSupported = firmware >= 75000188;
   const expressionCandidate = firmware >= 75000193;
+  const synthCandidate = firmware >= 75000194;
   const programsAvailable = scenes.every(({ project }) =>
     project.tracks.slice(0, 4).every(part => part.nativeVoice) &&
     (!sceneFxSupported || project.tracks.every(part => part.fx)));
   const matches = scenes.every(({ project }) =>
-    nativeSoundKey(project, !sceneFxSupported, !expressionCandidate) ===
-      nativeSoundKey(first, !sceneFxSupported, !expressionCandidate));
+    nativeSoundKey(project, !sceneFxSupported, !expressionCandidate, !synthCandidate) ===
+      nativeSoundKey(first, !sceneFxSupported, !expressionCandidate, !synthCandidate));
   const programSupported = modern && programsAvailable && matches;
   if (sourceCount > 1 && !programSupported)
     return { error: 'Native playback across saved loops requires matching custom sound controls and complete native sound settings.' };
@@ -741,12 +744,16 @@ function nativeSceneCapabilities(scenes, sourceCount, firmware) {
   const expressionKey = project => project.tracks.slice(0, 4).map(part => part.nativeVoice?.expression ?? 0).join(',');
   const expressionRequired = expressionCandidate &&
     scenes.some(({ project }) => expressionKey(project) !== expressionKey(first));
-  if (expressionRequired && !programSupported)
+  const synthKey = project => JSON.stringify(project.tracks.slice(0, 4)
+    .map(part => [part.timbre ?? 0, ...Array.from({ length: 7 }, (_, index) => part.fmEnvelopes?.[index] ?? 0)]));
+  const synthRequired = synthCandidate && scenes.some(({ project }) => synthKey(project) !== synthKey(first));
+  if ((expressionRequired || synthRequired) && !programSupported)
     return { error: 'Reimport complete native sound settings to stream expression changes.' };
   if (!modern && (varyingMix || automation))
     return { error: 'This FM-1 firmware cannot play scene mix settings. Update firmware or preview offline.' };
   return { programSupported, sceneFxSupported, clockSupported: modern,
     ...(expressionRequired ? { expressionRequired } : {}),
+    ...(synthRequired ? { synthRequired } : {}),
     mixSupported: modern && (sourceCount > 1 || varyingMix || automation) };
 }
 
@@ -801,6 +808,14 @@ function nativeStep(session, absolute) {
     ...automation, ...clock, ...program, ...fx, ...expression, ...words];
 }
 
+function nativeSynthSidecar(session, absolute) {
+  const position = session.loop ? absolute % session.total : absolute;
+  const scene = session.scenes.find(item => position < item.end);
+  return [absolute & 255, absolute >>> 8 & 255, ...scene.project.tracks.slice(0, 4).flatMap(part =>
+    [part.timbre ?? 0, ...Array.from({ length: 7 }, (_, index) => part.fmEnvelopes?.[index] ?? 0)]
+      .flatMap(word => [word & 255, word >>> 8 & 255, word >>> 16 & 255, word >>> 24]))];
+}
+
 async function serveNativeSong(session) {
   let cursor = 0;
   try {
@@ -813,6 +828,16 @@ async function serveNativeSong(session) {
         if (session.expressionRequired || verifiedOutput() !== session.output) throw error;
       }
     }
+    if (session.probeSynth && session.expressionSupported) {
+      try {
+        await nativeSongRequest(session, 10);
+        session.synthSupported = true;
+      } catch (error) {
+        if (session.synthRequired || verifiedOutput() !== session.output) throw error;
+      }
+    }
+    if (session.synthRequired && !session.synthSupported)
+      throw new Error('This FM-1 firmware does not support scene timbre and FM operator changes.');
     const sources = new Map();
     for (const { slot, sha256 } of session.origins ?? [session.origin]) {
       if (session.stop) return;
@@ -840,8 +865,14 @@ async function serveNativeSong(session) {
       while (!session.stop && progress.state <= 2 && cursor - progress.read < 8 && (session.loop || cursor < session.total)) {
         if (cursor >= 65520 && !session.wrapSupported)
           throw new Error('This FM-1 firmware reached its native session step limit. Restart playback.');
-        const packet = nativeStep(session, cursor++);
-        const op = session.expressionSupported && (packet[3] & 64) ? 9 : 2;
+        const absolute = cursor++;
+        const packet = nativeStep(session, absolute);
+        let op = session.expressionSupported && (packet[3] & 64) ? 9 : 2;
+        if (op === 9 && session.synthSupported) {
+          await nativeSongRequest(session, 10, nativeSynthSidecar(session, absolute));
+          if (session.stop) break;
+          op = 11;
+        }
         progress = await nativeSongRequest(session, op, packet);
       }
       if (session.stop) break;
@@ -940,7 +971,8 @@ $('song-play').onclick = () => {
   }
   nativeSong = { output, origin, token: (nativeRequestId + 1) & 255, scenes, total, loop: mode !== 'off', wrapSupported: verifiedFm1?.version >= 75000187,
     origins: [...origins.values()], ...capabilities,
-    probeExpression: capabilities.programSupported && verifiedFm1.version >= 75000193 };
+    probeExpression: capabilities.programSupported && verifiedFm1.version >= 75000193,
+    probeSynth: capabilities.programSupported && verifiedFm1.version >= 75000194 };
   songPlaying = true;
   $('song-position').textContent = 'Checking saved FM-1 source · keep transport stopped';
   draw();
@@ -1713,11 +1745,14 @@ function updateMidiProbe() {
 }
 
 function refreshMidiPorts() {
-  for (const [id, ports] of [['midi-input', midiAccess.inputs], ['midi-output', midiAccess.outputs]]) {
+  for (const [id, ports] of [['midi-input', midiAccess.inputs], ['midi-output', midiAccess.outputs],
+    ['clock-input', midiAccess.inputs], ['clock-output', midiAccess.outputs]]) {
     const select = $(id);
     const previous = select.value;
     const known = [...ports.values()].filter(port => port.state === 'connected');
-    select.replaceChildren(new Option(id === 'midi-input' ? 'All MIDI inputs' : 'Select output', ''),
+    const prompt = { 'midi-input': 'All MIDI inputs', 'midi-output': 'Select output',
+      'clock-input': 'Select source', 'clock-output': 'Select destination' }[id];
+    select.replaceChildren(new Option(prompt, ''),
       ...known.map(port => new Option(port.name || port.id, port.id)));
     if (known.some(port => port.id === previous)) select.value = previous;
     select.disabled = !known.length;
@@ -1725,7 +1760,46 @@ function refreshMidiPorts() {
   attachMidiInputs();
   updateMidiProbe();
   $('midi-test').disabled = !$('midi-output').value;
+  if (clockBridge && (midiAccess.inputs.get(clockBridge.input.id) !== clockBridge.input ||
+      midiAccess.outputs.get(clockBridge.output.id) !== clockBridge.output ||
+      clockBridge.input.state !== 'connected' || clockBridge.output.state !== 'connected')) clockBridge.stop();
+  updateClockBridge();
 }
+
+let clockBridge, clockOpening = false;
+function updateClockBridge() {
+  const button = $('clock-toggle');
+  button.textContent = clockBridge ? 'Stop clock bridge' : 'Start clock bridge';
+  button.disabled = clockOpening || (!clockBridge && (!$('clock-input').value || !$('clock-output').value));
+}
+for (const id of ['clock-input', 'clock-output']) {
+  $(id).addEventListener('change', () => { clockBridge?.stop(); updateClockBridge(); });
+}
+$('clock-toggle').addEventListener('click', async () => {
+  if (clockBridge) { clockBridge.stop(); return; }
+  if (clockOpening) return;
+  const source = $('clock-input').value, destination = $('clock-output').value;
+  clockOpening = true;
+  updateClockBridge();
+  try {
+    const route = await createClockBridge(midiAccess?.inputs.get(source), midiAccess?.outputs.get(destination), () => {
+        clockBridge = undefined;
+        $('clock-status').textContent = 'Clock bridge stopped.';
+        updateClockBridge();
+      });
+    if ($('clock-input').value !== source || $('clock-output').value !== destination) {
+      route.stop();
+      return;
+    }
+    clockBridge = route;
+    $('clock-status').textContent = 'Forwarding clock and transport.';
+  } catch (error) {
+    $('clock-status').textContent = error.message;
+  } finally {
+    clockOpening = false;
+    updateClockBridge();
+  }
+});
 
 function attachMidiInputs() {
   const selectedInput = $('midi-input').value;

@@ -65,7 +65,14 @@ function validateSong(value) {
     if (!transitionStrength || Array.isArray(transitionStrength) || typeof transitionStrength !== 'object' ||
         Object.entries(transitionStrength).some(([kind, value]) => !transitionClips[kind] || !within(value, 25, 150)))
       throw new Error('Invalid transition strength.');
-    return { ...scene, automation, transitionClips, transitionStrength, project: validateProject(scene.project) };
+    const slicer = scene.slicer ?? [];
+    if (!Array.isArray(slicer) || slicer.length > 80 || slicer.some(point => !point ||
+        !within(point.bar, 0, scene.bars - 1) || !within(point.track, 0, 4) ||
+        !within(point.mode, 0, 2) || !within(point.pattern, 0, 19) ||
+        !within(point.rate, 0, 3) || !within(point.depth, 0, 127)) ||
+        new Set(slicer.map(point => point.bar * 5 + point.track)).size !== slicer.length)
+      throw new Error('Invalid SLICER automation.');
+    return { ...scene, automation, slicer, transitionClips, transitionStrength, project: validateProject(scene.project) };
   }) };
 }
 
@@ -120,6 +127,11 @@ function drawSong() {
   $('song-play').textContent = songPlaying ? 'Stop song' : verifiedOutput() ? 'Play on FM-1' : 'Play song';
   $('song-preview').disabled = !scene || !!(playing || songPlaying || take || generation || nativeImport);
   const locked = !!(playing || songPlaying || take || generation || nativeImport);
+  $('slicer-bar').max = scene?.bars ?? 1;
+  for (const id of ['slicer-set', 'slicer-clear']) $(id).disabled = locked || !scene;
+  $('slicer-points').textContent = (scene?.slicer ?? []).slice()
+    .sort((a, b) => a.bar - b.bar || a.track - b.track)
+    .map(point => `Bar ${point.bar + 1} · ${point.track === 4 ? 'Drums' : 'Track ' + (point.track + 1)} · ${['Off','Gate','Repeat'][point.mode]}`).join(' / ');
   $('auto-song').disabled = locked;
   $('song-save').disabled = locked || !scene;
   $('song-export-midi').disabled = locked || !scene;
@@ -316,6 +328,22 @@ function setMixAutomation(clear) {
 $('automation-set').onclick = () => setMixAutomation(false);
 $('automation-clear').onclick = () => setMixAutomation(true);
 
+function editSlicer(clear) {
+  const scene = arrangement?.scenes[sceneIndex];
+  if (!scene || playing || songPlaying || take || generation || nativeImport) return;
+  const bar = $('slicer-bar').valueAsNumber - 1, track = Number($('slicer-track').value);
+  const mode = Number($('slicer-mode').value), pattern = $('slicer-pattern').valueAsNumber - 1;
+  const rate = Number($('slicer-rate').value), percent = $('slicer-depth').valueAsNumber;
+  if (!within(bar, 0, scene.bars - 1) || !within(track, 0, 4) ||
+      (!clear && (!within(mode, 0, 2) || !within(pattern, 0, 19) ||
+      !within(rate, 0, 3) || !within(percent, 0, 100)))) return;
+  scene.slicer = (scene.slicer ?? []).filter(point => point.bar !== bar || point.track !== track);
+  if (!clear) scene.slicer.push({ bar, track, mode, pattern, rate, depth: Math.round(percent * 127 / 100) });
+  drawSong();
+}
+$('slicer-set').onclick = () => editSlicer(false);
+$('slicer-clear').onclick = () => editSlicer(true);
+
 const sceneClipHistory = new WeakMap();
 function rememberSceneClip(scene, track, part) {
   const key = arrangement.scenes[scene];
@@ -353,7 +381,10 @@ for (const [id, field] of [['scene-name', 'name'], ['scene-bars', 'bars'], ['sce
     if (!scene) return;
     if (field === 'name' || within(value, 1, 16)) {
       scene[field] = value;
-      if (field === 'bars') scene.automation = (scene.automation ?? []).filter(point => point.bar < value);
+      if (field === 'bars') {
+        scene.automation = (scene.automation ?? []).filter(point => point.bar < value);
+        scene.slicer = (scene.slicer ?? []).filter(point => point.bar < value);
+      }
     }
 
     drawSong();
@@ -409,6 +440,32 @@ function analyzeDrums(source) {
     crash: loudest(byRole([49, 57])) };
 }
 
+function slicerBarChanges(scene, bar) {
+  const points = scene.slicer ?? [];
+  const current = points.filter(point => point.bar === bar);
+  const previous = points.filter(point => point.bar === bar - 1);
+  const word = point => (point.mode | point.pattern << 8 | point.rate << 16 | point.depth << 24) >>> 0;
+  return [
+    ...previous.filter(point => !current.some(next => next.track === point.track))
+      .map(point => [point.track, scene.project.tracks[point.track].fx?.[2] ?? 0x7f010000]),
+    ...current.map(point => [point.track, word(point)])
+  ];
+}
+
+function autoSlicer(kind, bars, project, bass, drums) {
+  const fast = project.bpm >= 150;
+  const step = Math.max(0, bars - 1);
+  const make = (track, bar, mode, pattern, rate, depth) => ({track, bar, mode, pattern, rate, depth});
+  if (kind === 'build' && drums) return [make(4, step, 1, fast ? 7 : 3, fast ? 2 : 1, 90)];
+  if (kind === 'fill' && drums) return [make(4, step, 2, fast ? 11 : 5, fast ? 2 : 1, 102),
+    ...(bass >= 0 ? [make(bass, step, 1, 3, 1, 66)] : [])];
+  if (kind === 'breakout' && bass >= 0) return [make(bass, 0, 1, fast ? 5 : 1, 1, 76)];
+  if (kind === 'breakdown' && fast && bass >= 0) return [make(bass, 0, 1, 5, 1, 110)];
+  if (kind === 'roll' && drums) return [make(4, step, 2, fast ? 8 : 4, 1, 83)];
+  if (kind === 'transition' && drums) return [make(4, step, 1, 5, 1, 69)];
+  return [];
+}
+
 function renderArrangementScene(scene, kinds) {
   const project = structuredClone(scene.project);
   const active = kind => kinds.includes(kind) && scene.transitionClips?.[kind] === 1;
@@ -420,9 +477,10 @@ function renderArrangementScene(scene, kinds) {
       return eventLanes(part).some(events =>
         events.slice(0, length).some(word => word && decodeNote(word)?.pitch < 48));
     });
-    if (bass) bass.mix |= mutedTrackBit;
+    const bassTrack = project.tracks.indexOf(bass);
+    if (bass && !scene.slicer?.some(point => point.track === bassTrack && point.mode)) bass.mix |= mutedTrackBit;
   }
-  const result = { ...scene, project };
+  const result = { ...scene, project, slicerChanges: Array.from({ length: scene.bars }, (_, bar) => slicerBarChanges(scene, bar)) };
   const drum = project.tracks[4];
   if (drum.mix & mutedTrackBit) return result;
   const steps = scene.bars * 16;
@@ -588,12 +646,17 @@ $('auto-song').onclick = () => {
   const tracks = [...new Set(sections.map(([, , kind]) => kind).filter(Boolean))];
   arrangement = { ...arrangement, transitionTracks: tracks, scenes: sections.map(([name, repeats, kind, muted]) => {
     const copy = structuredClone(project);
+    const slicer = autoSlicer(kind, Math.min(16, bars), copy, bass, drumActive);
     for (const index of muted) if (copy.tracks[index]) copy.tracks[index].mix |= mutedTrackBit;
     if (kind === 'breakdown') {
       copy.tracks[4].mix |= mutedTrackBit;
-      if (bass >= 0 && melodic.length > 1) copy.tracks[bass].mix |= mutedTrackBit;
+      if (bass >= 0 && slicer.length) {
+        const part = copy.tracks[bass];
+        part.mix = (part.mix & ~mutedTrackBit & ~0xff0000) | (Math.round((part.mix >>> 16 & 255) * 0.55) << 16);
+      } else if (bass >= 0 && melodic.length > 1) copy.tracks[bass].mix |= mutedTrackBit;
     }
     return { name, bars: Math.min(16, bars), repeats, project: copy,
+      slicer,
       transitionClips: kind ? { [kind]: 1 } : {} };
   }) };
   sceneIndex = 0;
@@ -795,11 +858,15 @@ function nativeStep(session, absolute) {
   if (automation.length) flags |= 32;
   const clock = session.clockSupported && local === 0 ? [scene.project.bpm, scene.project.swing] : [];
   if (clock.length) flags |= 64;
-  const program = session.programSupported && local === 0 ? nativeSceneProgram(scene.project) : [];
+  const slicerChanges = step % 16 === 0 ? scene.slicerChanges?.[step / 16] ?? [] : [];
+  const restoreAtRepeat = local > 0 && step === 0 && scene.slicerChanges?.some(changes => changes.length);
+  const program = session.programSupported && (local === 0 || slicerChanges.length || restoreAtRepeat) ?
+    nativeSceneProgram(scene.project) : [];
   const bytes = word => [word & 255, word >>> 8 & 255, word >>> 16 & 255, word >>> 24];
   const fx = session.sceneFxSupported && program.length ? [
     ...scene.project.tracks.slice(0, 4).flatMap(part => [part.nativeVoice.harmony, part.nativeVoice.lfo].flatMap(bytes)),
-    ...scene.project.tracks.flatMap(part => part.fx.flatMap(bytes))
+    ...scene.project.tracks.flatMap((part, track) => part.fx.flatMap((word, page) =>
+      bytes(page === 2 ? slicerChanges.find(change => change[0] === track)?.[1] ?? word : word)))
   ] : [];
   const expression = session.expressionSupported && fx.length ?
     scene.project.tracks.slice(0, 4).flatMap(part => bytes(part.nativeVoice.expression ?? 0)) : [];
@@ -962,6 +1029,10 @@ $('song-play').onclick = () => {
   const capabilities = nativeSceneCapabilities(scenes, origins.size, verifiedFm1?.version);
   if (capabilities.error) {
     $('song-position').textContent = capabilities.error;
+    return;
+  }
+  if (scenes.some(scene => scene.slicer?.length) && (!capabilities.programSupported || !capabilities.sceneFxSupported)) {
+    $('song-position').textContent = 'SLICER automation requires complete native scene settings and scene FX support. Use offline preview for this song.';
     return;
   }
   if (!capabilities.clockSupported && scenes.some(scene => scene.project.bpm !== scenes[0].project.bpm ||

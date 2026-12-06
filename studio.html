@@ -92,6 +92,18 @@
         <label>Track pan %<input id="automation-pan" type="number" min="-100" max="100" placeholder="Keep"></label>
         <button id="automation-set" type="button">Set selected track</button>
         <button id="automation-clear" type="button">Clear point</button>
+        <details>
+          <summary>SLICER automation</summary>
+          <label>Bar <input id="slicer-bar" type="number" min="1" max="16" value="1"></label>
+          <label>Track <select id="slicer-track"><option value="0">Track 1</option><option value="1">Track 2</option><option value="2">Track 3</option><option value="3">Track 4</option><option value="4">Drums</option></select></label>
+          <label>Mode <select id="slicer-mode"><option value="0">Off</option><option value="1" selected>Gate</option><option value="2">Repeat</option></select></label>
+          <label>Pattern <input id="slicer-pattern" type="number" min="1" max="20" value="5"></label>
+          <label>Rate <select id="slicer-rate"><option value="0">1/8</option><option value="1" selected>1/16</option><option value="2">1/32</option><option value="3">1/64</option></select></label>
+          <label>Depth % <input id="slicer-depth" type="number" min="0" max="100" value="75"></label>
+          <button id="slicer-set" type="button">Set bar</button>
+          <button id="slicer-clear" type="button">Clear bar</button>
+          <output id="slicer-points" aria-live="polite"></output>
+        </details>
       </div>
     </section>
     </div>

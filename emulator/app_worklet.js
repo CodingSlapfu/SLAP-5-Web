@@ -135,6 +135,8 @@ globalThis.fm1App = {
         const bar = Math.floor(active.samples / active.barSamples);
         if (bar !== active.lastBar) {
           active.lastBar = bar;
+          for (const [track, word] of active.scenes[active.index].slicerChanges?.[bar] ?? [])
+            ex.studio_set_fx(track, 2, word);
           for (const point of active.scenes[active.index].automation ?? []) {
             if (point.bar !== bar) continue;
             ex.studio_automate_mix(point.track, point.level ?? 256, point.pan ?? 256);

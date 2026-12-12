@@ -117,6 +117,8 @@ export function validateProject(project) {
           !trackFilter.every(value => within(value, -100, 100)))))
       throw new Error('Invalid mixer settings.');
   }
+  if (project.loopName !== undefined && (typeof project.loopName !== 'string' ||
+      !/^[A-Z0-9 -]{1,16}$/.test(project.loopName) || !project.loopName.trim())) throw new Error('Invalid loop name.');
   return { ...project, version: 6, drumFilters: legacy ? 0 : expanded ? project.drumFilters : ((project.drumFilters & 63) | (project.drumFilters & 0x3f00) << 8),
     metronome: project.metronome ?? 0,
     tracks: project.tracks.map((track, i) => {

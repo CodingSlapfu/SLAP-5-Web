@@ -33,21 +33,21 @@
       </details>
     </section>
     <nav class="studio-workspaces" aria-label="Workspaces" hidden>
-      <a href="#mirror-title">FM-1</a><a href="#song-mode">Song Mode</a><a href="#my-loops">Saved loops</a>
+<a href="#song-mode">Song Mode</a><a href="#my-loops">Saved loops</a>
     </nav>
     <div id="studio-workspace" hidden>
     <div id="studio-performance">
-    <div id="mirror-title" class="studio-screen" aria-label="Live FM-1 screen">
-      <div id="studio-mirror-panel"></div>
-    </div>
     <section id="song-mode" class="editor song" aria-labelledby="song-title">
       <div class="editor-head">
         <h2 id="song-title">Song Mode</h2>
+      <button id="undo" disabled>Undo</button>
+      <button id="redo" disabled>Redo</button>
         <label>Song name<input id="song-name" value="Untitled song" maxlength="80"></label>
       </div>
       <div class="settings">
-        <button id="song-play" disabled>Play song</button>
-        <button id="song-preview" type="button" disabled>Preview offline</button>
+        <button id="song-play" type="button" class="song-play" disabled><span aria-hidden="true">▶</span> Play</button>
+        <button id="song-stop" type="button" disabled><span aria-hidden="true">■</span> Stop</button>
+        <label>Output<select id="song-target"><option value="auto">FM-1 when connected</option><option value="browser">Browser</option></select></label>
         <button id="auto-song" type="button" disabled>Auto Song</button>
         <button id="auto-song-undo" type="button" disabled>Undo Auto Song</button>
         <label>Loop<select id="song-loop"><option value="off">Off</option><option value="song">Song</option><option value="scene">Scene</option></select></label>
@@ -57,6 +57,12 @@
         <button id="scene-earlier" disabled>Move earlier</button>
         <button id="scene-later" disabled>Move later</button>
          
+      </div>
+      <output id="next-scene"></output>
+      <div class="song-progress" aria-label="Playback position">
+        <label>BAR <progress id="bar-progress" max="1" value="0"></progress></label>
+        <label>LOOP <progress id="loop-progress" max="1" value="0"></progress></label>
+        <label>SONG <progress id="song-progress" max="1" value="0"></progress></label>
       </div>
       <div id="song-grid" tabindex="0" aria-label="Scenes and clips"></div>
       <div class="song-actions">
@@ -109,15 +115,14 @@
     </div>
     <section id="my-loops" class="copy editor" aria-labelledby="native-zip-title">
       <h2 id="native-zip-title">My Loops</h2>
-      <p>Stop playback and enable Song Backup in FM-1 Settings → SLAP STUDIO to read saved loops.</p>
-      <div id="native-loop-list" aria-label="Saved loops"></div>
+      <div id="native-loop-list" aria-label="Saved loops"><p>Import loops from your FM-1 or a backup ZIP to add them to the song.</p></div>
       <p id="native-zip-status" role="status"></p>
       <div class="settings">
-        <button id="native-zip-device" type="button" disabled>Read FM-1 songs</button>
-        <button id="native-zip-all" type="button" disabled>Backup All Banks</button>
-        <label>Open native song ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
+        <button id="native-zip-device" type="button" disabled>Import from FM-1</button>
+        <button id="native-zip-all" type="button" disabled>Back up device</button>
+        <label>Import ZIP <input id="native-zip-open" type="file" accept=".zip,application/zip"></label>
       </div>
-      <details class="native-transfer" open>
+      <details class="native-transfer">
       <summary>Backup and transfer</summary>
       <div class="settings">
         <label>Slots <select id="native-zip-slots" disabled><option value="all">All slots</option></select></label>
@@ -131,19 +136,17 @@
         <label>Destination slot <select id="native-write-slot"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
         <button id="native-write-scene" type="button" disabled>Write current scene to FM-1</button>
       </div>
-      <p>Writes the active scene’s native pattern and sound settings. Song Mode arrangements and automation stay in Studio.</p>
       </details>
     </section>
-    <details id="studio-advanced" open>
-      <summary>Offline editing and MIDI settings</summary>
+    <details id="studio-advanced">
+      <summary>Edit current loop</summary>
     <section id="studio-output" aria-label="Transport and export" class="toolbar">
       <span>Playback · Browser FM-1 engine</span>
       <button id="play" disabled>Play</button>
       <label>BPM<input id="bpm" type="number" min="40" max="240" value="112"></label>
       <label>Swing<input id="swing" type="number" min="0" max="70" value="0"></label>
       <label>Metronome<select id="metro"><option value="0">Off</option><option value="1">Rec</option><option value="2">On</option></select></label>
-      <button id="undo" disabled>Undo</button>
-      <button id="redo" disabled>Redo</button>
+
       <button id="export" disabled>Export</button>
       <label class="import">Import<input id="import" type="file" accept=".json,application/json" disabled></label>
     </section>
@@ -163,7 +166,8 @@
       <label>Start<select id="take-start"><option value="0">First note</option><option value="1">Count-in</option></select></label>
       <label>Quantize<select id="take-quant"><option value="0">Off</option><option value="1">25% · 1/8</option><option value="2">50% · 1/8</option><option value="3">75% · 1/8</option><option value="4">100% · 1/8</option><option value="5">25% · 1/16</option><option value="6" selected>50% · 1/16</option><option value="7">75% · 1/16</option><option value="8">100% · 1/16</option><option value="9">25% · 1/32</option><option value="10">50% · 1/32</option><option value="11">75% · 1/32</option><option value="12">100% · 1/32</option></select></label>
       <label>Mode<select id="take-mode"><option value="0">Overdub</option><option value="1">Replace</option></select></label>
-      <button id="take" disabled>Record track</button><button id="quick-take" disabled>Quick REC</button><button id="use-midi" disabled>Enable USB MIDI</button>
+      <button id="take" disabled>Record track</button><button id="quick-take" disabled>Quick REC</button>
+      <div id="retained-midi-controls" hidden><button id="use-midi" disabled>Enable USB MIDI</button>
       <label>FM-1 input <select id="midi-input" disabled><option value="">All MIDI inputs</option></select></label>
       <label>FM-1 output <select id="midi-output" disabled><option value="">Select output</option></select></label>
       <button id="midi-probe" type="button" disabled>Verify FM-1</button>
@@ -180,6 +184,7 @@
         <small>Connect both devices over USB. Use internal clock on the source and external USB MIDI clock on the destination.</small>
       </details>
       <small>Verify the FM-1 and enable custom MIDI RX and CC RX on the hardware. Match the first MIDI channel.</small>
+      </div>
       <output id="take-state" aria-live="polite"></output>
       <div id="take-keys" class="settings" aria-label="Performance keys"></div>
     </section>

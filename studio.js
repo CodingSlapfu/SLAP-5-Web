@@ -124,8 +124,11 @@ function drawSong() {
   $('scene-later').disabled ||= sceneIndex === arrangement.scenes.length - 1;
   $('clip-undo').disabled = songPlaying || !sceneClipHistory.get(scene)?.length;
   $('clip-paste').disabled ||= !clipClipboard || clipClipboard.drum !== (track === 4);
-  $('song-play').textContent = songPlaying ? 'Stop song' : verifiedOutput() ? 'Play on FM-1' : 'Play song';
-  $('song-preview').disabled = !scene || !!(playing || songPlaying || take || generation || nativeImport);
+  $('song-play').disabled = !scene || !!(playing || songPlaying || take || generation || nativeImport);
+  $('song-stop').disabled = !songPlaying;
+  $('song-target').disabled = $('song-loop').disabled = songPlaying;
+  if (!songPlaying) queuedScene = undefined;
+  if (!songPlaying) for (const id of ['bar-progress', 'loop-progress', 'song-progress']) $(id).value = 0;
   const locked = !!(playing || songPlaying || take || generation || nativeImport);
   $('slicer-bar').max = scene?.bars ?? 1;
   for (const id of ['slicer-set', 'slicer-clear']) $(id).disabled = locked || !scene;
@@ -197,7 +200,7 @@ function drawSong() {
       button.type = 'button';
       button.className = 'song-clip';
       button.setAttribute('aria-pressed', String(sceneIndex === i && (!column || track === trackIndex)));
-      if (activeScene === i) button.classList.add('active');
+      if (activeScene === i && !column) button.classList.add('active');
       if (column) {
         const part = item.project.tracks[trackIndex];
         button.dataset.scene = i;
@@ -229,6 +232,9 @@ function drawSong() {
           (column === 5 ? 'Drum clip' : 'Melodic clip');
         const length = patternLength(part.mix);
         const lanes = eventLanes(part);
+        const hasNotes = lanes.some(events => events.slice(0, length).some(Boolean));
+        button.dataset.notes = String(hasNotes);
+        if (activeScene === i && hasNotes && !(part.mix & (1 << 24))) button.classList.add('active');
         const preview = document.createElement('span');
         preview.className = 'clip-preview';
         preview.setAttribute('aria-hidden', 'true');
@@ -248,7 +254,10 @@ function drawSong() {
       button.addEventListener('click', () => {
         if (songPlaying) {
           if (column) track = trackIndex;
-          if (!nativeSong && activeScene !== i) send('song-queue', { scene: i });
+          if (!nativeSong && activeScene !== i) {
+            queuedScene = i;
+            send('song-queue', { scene: i });
+          }
           draw();
           return;
         }
@@ -295,6 +304,7 @@ function drawSong() {
   });
   grid.scrollTop = scrollTop;
   grid.scrollLeft = scrollLeft;
+  showNextScene();
 }
 
 function activateScene() {
@@ -673,14 +683,42 @@ $('auto-song-undo').onclick = () => {
 let nativeSong, nativeReply, nativeRequestId = 0;
 let pulseAnimation;
 
+let queuedScene;
+function showNextScene() {
+  const grid = $('song-grid');
+  grid.querySelector('.scene-next')?.classList.remove('scene-next');
+  const mode = $('song-loop').value;
+  const next = queuedScene ?? (mode === 'scene' ? activeScene :
+    activeScene + 1 === arrangement.scenes.length && mode === 'song' ? 0 : activeScene + 1);
+  const upcoming = activeScene >= 0 && arrangement.scenes[next];
+  $('next-scene').textContent = upcoming
+    ? `${queuedScene == null ? 'Next' : 'Queued'} · ${next + 1} · ${upcoming.name}`
+    : activeScene >= 0 ? 'End of song' : '';
+  if (upcoming && next !== activeScene)
+    grid.querySelector(`[data-arrangement-scene="${next}"]`)?.classList.add('scene-next');
+}
+
 function showArrangementBeat(index, downbeat, pulse = true) {
-  if (activeScene !== index) {
-    $('song-grid').querySelector('.scene-playing')?.classList.remove('scene-playing');
+  const changed = activeScene !== index;
+  if (changed) {
+    const previous = $('song-grid').querySelector('.scene-playing');
+    previous?.classList.remove('scene-playing');
+    previous?.querySelectorAll('.song-clip.active').forEach(clip => clip.classList.remove('active'));
     activeScene = index;
+    if (queuedScene === index) queuedScene = undefined;
+    showNextScene();
   }
   const row = $('song-grid').querySelector(`[data-arrangement-scene="${index}"]`);
   if (!row) return;
   row.classList.add('scene-playing');
+  row.querySelectorAll('.song-cell:not(.muted) .song-clip[data-notes=true]').forEach(clip => clip.classList.add('active'));
+  if (changed) {
+    const grid = $('song-grid');
+    const outer = grid.getBoundingClientRect(), inner = row.getBoundingClientRect();
+    const top = outer.top + (grid.querySelector('.song-heading')?.offsetHeight ?? 0);
+    if (inner.top < top) grid.scrollTop += inner.top - top;
+    else if (inner.bottom > outer.top + grid.clientHeight) grid.scrollTop += inner.bottom - outer.top - grid.clientHeight;
+  }
   if (!pulse || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   pulseAnimation?.cancel();
   pulseAnimation = row.animate([
@@ -741,7 +779,7 @@ function nativeSongRequest(session, op, args = []) {
         const errors = {
           1: 'Stop FM-1 transport and recording and select internal clock.',
           2: 'FM-1 rejected the command. Check that Studio and firmware match.',
-          3: 'Enable Song Backup on the FM-1 and exit Mirror remote control.',
+          3: 'Enable Song Backup on the FM-1.',
           4: 'The saved source is missing, changed, or incompatible. Reimport a compatible loop.',
           5: 'Save your current FM-1 loop before playback, then retry.',
         };
@@ -966,6 +1004,8 @@ async function serveNativeSong(session) {
       const entry = session.scenes.find(item => position >= item.start && position < item.end);
       if (entry && progress.read && progress.state === 2) {
         const local = position - entry.start;
+        const span = entry.bars * 16;
+        updateSongProgress(entry.index, Math.floor(local / span), local % span);
         const beat = Math.floor((progress.read - 1) / 4);
         if (activeScene !== entry.index)
           $('song-position').textContent = `FM-1 playing scene ${entry.index + 1}`;
@@ -992,18 +1032,31 @@ async function serveNativeSong(session) {
   }
 }
 
+function updateSongProgress(index, repeat, step) {
+  const scene = arrangement.scenes[index];
+  if (!scene) return;
+  const size = scene.bars * 16;
+  const before = arrangement.scenes.slice(0, index).reduce((n, entry) => n + entry.bars * 16 * entry.repeats, 0);
+  const total = arrangement.scenes.reduce((n, entry) => n + entry.bars * 16 * entry.repeats, 0);
+  $('bar-progress').value = (step % 16 + 1) / 16;
+  $('loop-progress').value = (step + 1) / size;
+  $('song-progress').value = (before + repeat * size + step + 1) / total;
+}
+
 function playBrowserSong() {
   if (playing || songPlaying || take || generation || !arrangement?.scenes.length) return;
   songPlaying = true;
   send('song-start', { song: { scenes: arrangement.scenes.map(scene => renderArrangementScene(scene, arrangement.transitionTracks ?? [])), index: sceneIndex, loop: $('song-loop').value } });
   draw();
 }
-$('song-preview').onclick = playBrowserSong;
+$('song-stop').onclick = () => {
+  if (nativeSong) { nativeSong.stop = true; nativeSong.wake?.(); }
+  else if (songPlaying) send('song-stop');
+};
 $('song-play').onclick = () => {
-  if (nativeSong) { nativeSong.stop = true; nativeSong.wake?.(); return; }
-  if (songPlaying) { send('song-stop'); return; }
+  if (songPlaying) return;
   if (playing || take || generation || nativeImport || readingSongs || !arrangement?.scenes.length) return;
-  const output = verifiedOutput();
+  const output = $('song-target').value === 'browser' ? undefined : verifiedOutput();
   if (!output) { playBrowserSong(); return; }
   const mode = $('song-loop').value;
   const ordered = mode === 'scene' ? [arrangement.scenes[sceneIndex]] :
@@ -1032,7 +1085,7 @@ $('song-play').onclick = () => {
     return;
   }
   if (scenes.some(scene => scene.slicer?.length) && (!capabilities.programSupported || !capabilities.sceneFxSupported)) {
-    $('song-position').textContent = 'SLICER automation requires complete native scene settings and scene FX support. Use offline preview for this song.';
+    $('song-position').textContent = 'SLICER automation requires complete native scene settings and scene FX support. Select Browser output for this song.';
     return;
   }
   if (!capabilities.clockSupported && scenes.some(scene => scene.project.bpm !== scenes[0].project.bpm ||
@@ -1187,7 +1240,7 @@ function requestNativeSong(command, fields) {
 }
 function sceneFromNative(project, origin) {
   const bars = Math.max(1, ...project.tracks.map(part => Math.ceil(patternLength(part.mix) / 16)));
-  return { name: `FM-1 Slot ${origin.slot}`, bars, repeats: 1, project };
+  return { name: project.loopName || `FM-1 Slot ${origin.slot}`, bars, repeats: 1, project };
 }
 
 connectNativeSongEditor(
@@ -1672,7 +1725,6 @@ function drawTakeKeys() {
   }));
 }
 
-let mirrorFrame, mirrorSession;
 let probingFm1 = false, verifiedFm1, mixerRead;
 let readingSongs = false, filterRead;
 const songReader = createSongReader(data => {
@@ -1801,9 +1853,7 @@ function updateMidiProbe() {
     performanceReply?.finish(null);
     filterRead?.finish(false);
     songReader.cancel();
-    closeStudioMirror();
   }
-  if (verifiedFm1 && !probingFm1) openStudioMirror();
   $('connection-state').textContent = verifiedFm1 ? 'FM-1 connected · USB' : 'FM-1 disconnected';
   $('capture-performance').disabled = performanceCapture || !verifiedFm1 || verifiedFm1.version < 75000184;
   refreshNativeRestore();
@@ -1882,7 +1932,6 @@ function attachMidiInputs() {
         receiveNativeSong(data);
         readPerformanceReply(data);
       }
-      if (status === 0xf0 && mirrorSession?.input === input) mirrorSession.onData(data);
       if (filterRead && input === verifiedFm1?.input && status === filterRead.channel) {
         if (filterRead.command === 109) {
           if (pitch === 110 + filterRead.value) {
@@ -1950,7 +1999,7 @@ $('connect-fm1').addEventListener('click', async () => {
   button.disabled = true;
   $('connect-status').textContent = 'Looking for a compatible FM-1 over USB…';
   try {
-    if (!navigator.requestMIDIAccess) throw new Error('Use a browser with Web MIDI support, or continue offline.');
+    if (!navigator.requestMIDIAccess) throw new Error('Use a browser with Web MIDI support, or use the browser engine.');
     const midi = enableMidi();
     $('start').click();
     await midi;
@@ -1965,14 +2014,13 @@ $('connect-fm1').addEventListener('click', async () => {
     }
     if (!midiAccess?.sysexEnabled) throw new Error('Allow USB MIDI SysEx access to verify FM-1.');
     if (!$('midi-input').value || !$('midi-output').value)
-      throw new Error('Connect FM-1 by USB or select its input and output below, then verify it.');
+      throw new Error('Connect one FM-1 by USB, then try again.');
     await probeFm1();
     if (!verifiedOutput()) throw new Error($('status').textContent || 'FM-1 did not answer.');
     $('connect-status').textContent = 'FM-1 verified. Stop hardware playback and enable SONG BACKUP to read saved loops.';
     document.body.classList.add('studio-connected');
     const advanced = $('studio-advanced');
     advanced.open = false;
-    openStudioMirror();
     $('studio-performance').scrollIntoView({ block: 'start' });
   } catch (error) {
     $('connect-status').textContent = error.message;
@@ -1980,40 +2028,6 @@ $('connect-fm1').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
-
-window.connectStudioMirror = (viewer, onData, onDisconnect) => {
-  const output = verifiedOutput();
-  if (!output || mirrorFrame?.contentWindow !== viewer || mirrorSession) return null;
-  const input = verifiedFm1.input;
-  const close = () => {
-    if (mirrorSession?.close !== close) return;
-    onDisconnect();
-    mirrorSession = null;
-  };
-  mirrorSession = { input, onData, close };
-  return {
-    name: output.name,
-    send(data) {
-      if (verifiedOutput() !== output || mirrorSession?.close !== close) return;
-      output.send(data);
-    },
-    close
-  };
-};
-
-function openStudioMirror() {
-  if (mirrorFrame || !verifiedOutput() || probingFm1) return;
-  mirrorFrame = document.createElement('iframe');
-  mirrorFrame.title = 'Live FM-1 screen';
-  mirrorFrame.src = './mirror/?studio=1&screen=1';
-  $('studio-mirror-panel').append(mirrorFrame);
-}
-
-function closeStudioMirror() {
-  mirrorSession?.close();
-  mirrorFrame?.remove();
-  mirrorFrame = null;
-}
 
 $('midi-input').addEventListener('change', () => {
   attachMidiInputs();
@@ -2501,7 +2515,6 @@ $('import').addEventListener('change', async () => {
 $('start').addEventListener('click', async () => {
   $('studio-workspace').hidden = false;
   document.querySelector('.studio-workspaces').hidden = false;
-  if (!verifiedOutput()) $('studio-advanced').open = true;
   $('start').disabled = true;
   try {
     context = new AudioContext({ sampleRate: 44100 });
@@ -2520,8 +2533,11 @@ $('start').addEventListener('click', async () => {
         });
         return;
       }
-      if (data.type === 'song-beat') {
-        if (songPlaying && !nativeSong) showArrangementBeat(data.scene, data.downbeat);
+      if (data.type === 'song-step' || data.type === 'song-beat') {
+        if (songPlaying && !nativeSong) {
+          if (data.step % 4 === 0) showArrangementBeat(data.scene, data.step % 16 === 0);
+          if (Number.isInteger(data.step)) updateSongProgress(data.scene, data.repeat, data.step);
+        }
         return;
       }
       if (data.type === 'song-position') {

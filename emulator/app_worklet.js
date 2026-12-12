@@ -65,6 +65,10 @@ globalThis.fm1App = {
   },
   loadProject(ex, project) {
       const { bpm, swing, tracks, drumFilters, metronome, mixer } = project;
+      if (ex.studio_set_name_char) {
+        const name = (project.loopName ?? '').toUpperCase().replace(/[^A-Z0-9 -]/g, '').trim();
+        for (let i = 0; i < 16; ++i) ex.studio_set_name_char(i, name.charCodeAt(i) || 0);
+      }
       const ducks = mixer?.duck?.reduce((word, depth, track) => word | (depth << (track * 8)), 0) ?? 0;
       ex.studio_set_mixer(mixer?.solo ?? 0, ducks, (mixer?.autoLevel === false ? 0 : 1) | (mixer?.autoMix ? 2 : 0));
       this.setPerformanceFilters(ex, mixer);
@@ -125,7 +129,7 @@ globalThis.fm1App = {
           song.remaining = song.barSamples * scene.bars;
           song.samples = 0;
           song.lastBar = -1;
-          song.lastBeat = -1;
+          song.lastStep = -1;
         }
       }
       const active = this.song;
@@ -143,10 +147,11 @@ globalThis.fm1App = {
           }
           port.postMessage({ type: 'song-position', scene: active.index, repeat: active.repeat, bar });
         }
-        const beat = Math.floor(active.samples / (active.barSamples / 4));
-        if (beat !== active.lastBeat) {
-          active.lastBeat = beat;
-          port.postMessage({ type: 'song-beat', scene: active.index, downbeat: beat % 4 === 0 });
+        // Follow rendered samples without splitting DSP blocks for display updates.
+        const step = Math.floor(active.samples / (active.barSamples / 16));
+        if (step !== active.lastStep) {
+          active.lastStep = step;
+          port.postMessage({ type: 'song-step', scene: active.index, repeat: active.repeat, step });
         }
         active.samples += count;
         active.remaining -= count;
@@ -184,6 +189,12 @@ globalThis.fm1App = {
         return;
       }
       this.message({ ex, mem, port: { postMessage: ({ project }) => {
+        if (ex.studio_name_char) {
+          const name = Array.from({ length: 16 }, (_, i) => ex.studio_name_char(i));
+          const end = name.indexOf(0);
+          const label = String.fromCharCode(...name.slice(0, end < 0 ? 16 : end)).trim();
+          if (label) project.loopName = label;
+        }
         project.tracks.forEach((track, t) => {
           const fields = Array.from({ length: 5 }, (_, field) => ex.studio_native_field(t, field) >>> 0);
           const [envelope, harmony, lfo, arp, expression] = fields;

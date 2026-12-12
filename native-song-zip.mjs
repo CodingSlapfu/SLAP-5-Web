@@ -26,8 +26,20 @@ function songVersion(bytes) {
   need(bytes instanceof Uint8Array && bytes.length >= 16 && bytes.length <= maxSong, 'Invalid native song size');
   const v = view(bytes);
   const version = v.getUint32(4, true);
-  need(v.getUint32(0, true) === 0x35504c53 && version >= 2 && version <= 13, 'Unsupported native song format');
+  need(v.getUint32(0, true) === 0x35504c53 && version >= 2 && version <= 14, 'Unsupported native song format');
   return version;
+}
+
+export function nativeLoopName(bytes) {
+  if (songVersion(bytes) !== 14) return '';
+  const offset = 316 + 16 + 112 + 6 + 16;
+  const field = bytes.subarray(offset, offset + 16);
+  need(field.length === 16, 'Missing native loop name');
+  const end = field.indexOf(0);
+  const value = String.fromCharCode(...field.subarray(0, end < 0 ? 16 : end));
+  need(/^[A-Z0-9 -]{1,16}$/.test(value) && value.trim() &&
+    (end < 0 || field.subarray(end).every(byte => byte === 0)), 'Invalid native loop name');
+  return value.trim();
 }
 
 async function transform(bytes, operation, limit) {
@@ -55,6 +67,7 @@ export async function exportNativeSongs(songs, { complete = false } = {}) {
     need(Number.isInteger(slot) && slot >= 1 && slot <= 8 && !slots.has(slot), 'Invalid or duplicate native slot');
     slots.add(slot);
     const version = songVersion(bytes);
+    if (version === 14) nativeLoopName(bytes);
     const data = bytes.slice();
     entries.push({ name: songName(slot), data });
     manifest.songs.push({ slot, version, size: data.length, sha256: await hash(data) });
@@ -149,6 +162,7 @@ export async function importNativeSongs(bytes) {
     const name = songName(slot), data = files.get(name);
     need(Number.isInteger(slot) && slot >= 1 && slot <= 8 && data && data.length === size &&
       songVersion(data) === version && await hash(data) === sha256, 'Invalid song manifest entry');
+    if (version === 14) nativeLoopName(data);
     files.delete(name);
     songs.push({ slot, bytes: data });
   }

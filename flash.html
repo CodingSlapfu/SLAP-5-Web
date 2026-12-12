@@ -19,7 +19,7 @@
   <header><a class="brand" href="./">SLAP<span>-5</span></a><nav aria-label="Main"><a href="flash.html">Install</a><a href="manual.html">Manual</a><a href="./#gallery">Gallery</a><a href="studio.html" title="Experimental" aria-label="Studio (Experimental)">Studio</a><a href="emulator/">Emulator</a></nav></header>
   <main>
     <h1>Install SLAP-5</h1>
-    <p class="lead">Get SLAP-5 v0.1.98 on your compatible FM-1 and start making music. Choose the browser installer or desktop installation route below.</p><p class="release-line">Hardware-testing release · Package and recovery checks passed. Full physical stress and newer-revision qualification remain open.</p>
+    <p class="lead">Get SLAP-5 v0.1.99 on your compatible FM-1 and start making music. Choose the browser installer or desktop installation route below.</p><p class="release-line">Hardware-testing release · Package and recovery checks passed. Full physical stress and newer-revision qualification remain open.</p>
     <p><a href="https://github.com/CodingSlapfu/SLAP-5/blob/slap-5-environment-recovery/START-HERE.md#v0175-hardware-testing">Compatibility and qualification details</a> · <a href="https://github.com/CodingSlapfu/SLAP-5/releases/tag/website-archive-before-v0.1.98-20261203">Historical archive on GitHub</a></p>
     <section class="editor copy flash-panel" aria-labelledby="browser-title">
       <p>Before installing, back up your song banks. Start with a fresh working project. V12 saves with active performance filters may be unreadable on earlier firmware. Keep a backup made before updating. For the exact DUB ROOM sound use archived v0.1.68. To load a kit-81 project here, confirm the DUBSTEP substitution and preserve the original copy. Preserve an untouched copy. The browser checks whether the running firmware supports the verified update route. If it does not, use the M-Flasher installation route below after confirming hardware compatibility.</p>
@@ -39,18 +39,18 @@
       <h2 id="desktop-title">Desktop installation with M-Flasher</h2>
       <p>Coming from factory firmware, another custom firmware or an earlier SLAP-5 build? On compatible FM-1 hardware, M-Flasher in USB download mode does not depend on the running firmware's update protocol. Check the device and application layout before writing.</p>
       <div class="flash-actions">
-        <a class="primary" href="SLAP-5-0.1.98.fwsc">Download SLAP-5 v0.1.98</a>
+        <a class="primary" href="SLAP-5-0.1.99.fwsc">Download SLAP-5 v0.1.99</a>
         <a class="primary" href="https://github.com/jvitkauskas/m-flasher/releases/latest">Get the latest M-Flasher</a>
       </div>
       <ol>
         <li>Open the official M-Flasher release and select the download for Windows, macOS or Linux. If you already have M-Flasher, compare your version with the release heading. If you can’t find your version, get a fresh copy from the release page and open it yourself.</li>
         <li>Connect the FM-1 directly with a USB data cable. Close browser MIDI tools and other music apps. Open M-Flasher and choose <strong>Download Mode</strong> if offered. With m-bootloader, hold <strong>REC</strong> at power-on. For other configurations, follow the <a href="https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md#download-mode">M-Flasher download-mode guide</a>. Cancel any disk-format prompt.</li>
-        <li>Once M-Flasher reads the device, inspect <strong>Device info</strong>. This build targets the M-VAVE FM-1 with a 1 MiB <code>0x856014</code> flash chip, chip key <code>0x980F</code> and a compatible V15-style application layout. Newer FM-1 units may have a UC25HQ80 flash chip (<code>0xB36014</code>). This revision is not yet qualified for SLAP-5 v0.1.98; do not install this package on it. Unverified bootloader layouts are also outside this build’s support. If any value or layout is unclear, stop at the read-only screen.</li>
-        <li>Choose <strong>Install firmware (.fwsc)</strong> and open <code>SLAP-5-0.1.98.fwsc</code>. Review the flash map before confirming. The write plan must stay in <code>0x4000–0x92FFF</code> and preserve the boot area and user-data regions. Decline any separate bootloader installation offer. Stop if the plan or M-Flasher reports a compatibility warning you can’t resolve.</li>
-        <li>Let M-Flasher save its automatic backup, complete the write and verify it. Keep the cable connected during the operation. After verification, restart and confirm SLAP-5 boots. Use browser detection below to check for <code>FM-1_75000198</code>.</li>
+        <li>Once M-Flasher reads the device, inspect <strong>Device info</strong>. This build targets the M-VAVE FM-1 with a 1 MiB <code>0x856014</code> flash chip, chip key <code>0x980F</code> and a compatible V15-style application layout. Newer FM-1 units may have a UC25HQ80 flash chip (<code>0xB36014</code>). This revision is not yet qualified for SLAP-5 v0.1.99; do not install this package on it. Unverified bootloader layouts are also outside this build’s support. If any value or layout is unclear, stop at the read-only screen.</li>
+        <li>Choose <strong>Install firmware (.fwsc)</strong> and open <code>SLAP-5-0.1.99.fwsc</code>. Review the flash map before confirming. The write plan must stay in <code>0x4000–0x92FFF</code> and preserve the boot area and user-data regions. Decline any separate bootloader installation offer. Stop if the plan or M-Flasher reports a compatibility warning you can’t resolve.</li>
+        <li>Let M-Flasher save its automatic backup, complete the write and verify it. Keep the cable connected during the operation. After verification, restart and confirm SLAP-5 boots. Use browser detection below to check for <code>FM-1_75000199</code>.</li>
       </ol>
       <details><summary>Package checksum and recovery</summary>
-        <p>Compare the downloaded firmware SHA-256 with <a href="SHA256SUMS-0.1.98">the published checksums</a>.</p>
+        <p>Compare the downloaded firmware SHA-256 with <a href="SHA256SUMS-0.1.99">the published checksums</a>.</p>
         <p><a href="https://github.com/CodingSlapfu/SLAP-5/releases/tag/website-archive-before-v0.1.98-20261203">Compressed historical website archive</a> · <a href="https://github.com/CodingSlapfu/SLAP-5/releases">Firmware and recovery releases on GitHub</a>. Use your pre-update backup when appropriate; preserve bootloader and song data.</p>
       </details>
     </section>

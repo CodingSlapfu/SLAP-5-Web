@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-import { exportNativeSongs, importNativeSongs } from './native-song-zip.mjs';
+import { exportNativeSongs, importNativeSongs, nativeLoopName } from './native-song-zip.mjs';
 
 const input = document.getElementById('native-zip-open');
 const slots = document.getElementById('native-zip-slots');
@@ -14,6 +14,7 @@ const status = document.getElementById('native-zip-status');
 const loopList = document.getElementById('native-loop-list');
 
 let archive = [];
+const loopTitle = song => nativeLoopName(song.bytes) || `FM-1 Slot ${song.slot}`;
 const equalBytes = (a, b) => a?.length === b.length && b.every((byte, i) => a[i] === byte);
 export async function nativeDigest(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
@@ -21,14 +22,16 @@ export async function nativeDigest(bytes) {
 }
 function setArchive(songs) {
   const options = songs.slice().sort((a, b) => a.slot - b.slot)
-    .map(song => new Option(`Slot ${song.slot}`, String(song.slot)));
+    .map(song => new Option(loopTitle(song), String(song.slot)));
   slots.replaceChildren(new Option('All slots', 'all'), ...options);
   archive = songs;
   loopList.replaceChildren(...songs.slice().sort((a, b) => a.slot - b.slot).map(song => {
     const card = document.createElement('div');
     card.className = 'native-loop';
     const title = document.createElement('strong');
-    title.textContent = `FM-1 Slot ${song.slot}`;
+    title.textContent = loopTitle(song);
+    const slot = document.createElement('small');
+    slot.textContent = `Slot ${song.slot}`;
     const action = (label, button) => {
       const trigger = document.createElement('button');
       trigger.type = 'button';
@@ -40,7 +43,7 @@ function setArchive(songs) {
       });
       return trigger;
     };
-    card.append(title, action('Open copy', editSong), action('Add as scene', appendSong));
+    card.append(title, slot, action('Add to song', appendSong), action('Edit', editSong));
     return card;
   }));
   status.textContent = songs.length ? `Verified ${songs.length} native ${songs.length === 1 ? 'slot' : 'slots'}.`
